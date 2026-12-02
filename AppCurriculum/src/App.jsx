@@ -1,13 +1,49 @@
+import { useState, useEffect, useCallback } from "react";
 import "./App.css";
 import Main from "./FrontPanel/main.jsx";
 import Header from "./FrontPanel/header.jsx";
+import Registro_usuario_screen from "./FrontPanel/Registro_usuario_screen.jsx";
 import { ThemeProvider } from "./FrontPanel/ThemeContext";
+import { AuthProvider } from "./FrontPanel/AuthContext";
+
+function normalizarRuta(path) {
+  const clean = (path || "/").replace(/\/+$/, "");
+  return clean === "" ? "/" : clean;
+}
 
 function App() {
+  const [currentPath, setCurrentPath] = useState(() =>
+    normalizarRuta(typeof window !== "undefined" ? window.location.pathname : "/")
+  );
+
+  const navigate = useCallback((destino) => {
+    const normalizada = normalizarRuta(destino);
+    if (typeof window !== "undefined" && normalizarRuta(window.location.pathname) !== normalizada) {
+      window.history.pushState({}, "", normalizada);
+    }
+    setCurrentPath(normalizada);
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setCurrentPath(normalizarRuta(window.location.pathname));
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
   return (
     <ThemeProvider>
-      <Header />
-      <Main />
+      <AuthProvider onNavigate={navigate}>
+        {currentPath === "/registro" ? (
+          <Registro_usuario_screen onNavigate={navigate} />
+        ) : (
+          <>
+            <Header currentPath={currentPath} onNavigate={navigate} />
+            <Main />
+          </>
+        )}
+      </AuthProvider>
     </ThemeProvider>
   );
 }

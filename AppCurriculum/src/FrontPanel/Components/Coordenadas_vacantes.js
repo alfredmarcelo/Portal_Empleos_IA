@@ -1,7 +1,141 @@
+import { useEffect, useState } from 'react';
+
 /**
  * Diccionario y utilidades de geolocalización para vacantes en República Dominicana.
  * Provee coordenadas precisas (latitud, longitud) para cada municipio, provincia o sector.
  */
+
+export const UBICACION_USUARIO_DEFECTO = {
+    lat: 18.4861,
+    lng: -69.9312,
+    esGpsReal: false,
+};
+
+export const TIPOS_RUTA = {
+    PIE: 'walking',
+    AUTO: 'driving',
+    MOTOCICLETA: 'cycling',
+};
+
+let ubicacionCompartida = { ...UBICACION_USUARIO_DEFECTO };
+const suscriptoresUbicacion = new Set();
+let geolocalizacionIniciada = false;
+
+function notificarSuscriptores(nuevaUbicacion) {
+    ubicacionCompartida = nuevaUbicacion;
+    suscriptoresUbicacion.forEach((cb) => {
+        try {
+            cb(nuevaUbicacion);
+        } catch {
+            // ignorar listeners desmontados
+        }
+    });
+}
+
+function iniciarSeguimientoGeolocalizacion() {
+    if (geolocalizacionIniciada || typeof navigator === 'undefined' || !navigator.geolocation) {
+        return;
+    }
+    geolocalizacionIniciada = true;
+
+    const opciones = {
+        enableHighAccuracy: true,
+        timeout: 10000,
+        maximumAge: 60000,
+    };
+
+    const alObtener = (pos) => {
+        const lat = pos?.coords?.latitude;
+        const lng = pos?.coords?.longitude;
+        if (typeof lat === 'number' && typeof lng === 'number' && (lat !== 0 || lng !== 0)) {
+            if (
+                ubicacionCompartida.lat !== lat ||
+                ubicacionCompartida.lng !== lng ||
+                !ubicacionCompartida.esGpsReal
+            ) {
+                notificarSuscriptores({ lat, lng, esGpsReal: true });
+            }
+        }
+    };
+
+    const alError = (err) => {
+        console.log('Geolocalización por defecto compartida en Santo Domingo:', err?.message || err);
+    };
+
+    navigator.geolocation.getCurrentPosition(alObtener, alError, opciones);
+    if (typeof navigator.geolocation.watchPosition === 'function') {
+        navigator.geolocation.watchPosition(alObtener, () => {}, opciones);
+    }
+}
+
+/**
+ * Hook compartido para que el mini mapa y el mapa grande muestren exactamente la misma ubicación del usuario.
+ */
+export function useUbicacionUsuario() {
+    const [ubicacion, setUbicacion] = useState(() => ubicacionCompartida);
+
+    useEffect(() => {
+        suscriptoresUbicacion.add(setUbicacion);
+        iniciarSeguimientoGeolocalizacion();
+        setUbicacion(ubicacionCompartida);
+        return () => {
+            suscriptoresUbicacion.delete(setUbicacion);
+        };
+    }, []);
+
+    return ubicacion;
+}
+
+/**
+ * Calcula ruta y métricas (minutos, distancia km) con endpoints consistentes entre mini mapa y mapa grande.
+ */
+export async function obtenerRutaTransporte(origen, destino, tiporuta = TIPOS_RUTA.AUTO) {
+    if (!origen?.lat || !origen?.lng || !destino?.lat || !destino?.lng) {
+        return { ok: false, ruta: [], minutos: 0, distancia: 0 };
+    }
+
+    const endpointsPorModo = {
+        [TIPOS_RUTA.PIE]: `https://routing.openstreetmap.de/routed-foot/route/v1/driving/${origen.lng},${origen.lat};${destino.lng},${destino.lat}?overview=full&geometries=geojson`,
+        [TIPOS_RUTA.MOTOCICLETA]: `https://routing.openstreetmap.de/routed-bike/route/v1/driving/${origen.lng},${origen.lat};${destino.lng},${destino.lat}?overview=full&geometries=geojson`,
+        [TIPOS_RUTA.AUTO]: `https://routing.openstreetmap.de/routed-car/route/v1/driving/${origen.lng},${origen.lat};${destino.lng},${destino.lat}?overview=full&geometries=geojson`,
+    };
+    const primaryUrl = endpointsPorModo[tiporuta] || endpointsPorModo[TIPOS_RUTA.AUTO];
+    const fallbackUrl = `https://router.project-osrm.org/route/v1/driving/${origen.lng},${origen.lat};${destino.lng},${destino.lat}?overview=full&geometries=geojson`;
+
+    let data = null;
+    let usoFallback = false;
+    try {
+        const res = await fetch(primaryUrl);
+        data = await res.json();
+        if (!data?.routes?.[0]) throw new Error('Sin ruta primaria');
+    } catch {
+        try {
+            usoFallback = true;
+            const res = await fetch(fallbackUrl);
+            data = await res.json();
+        } catch {
+            return { ok: false, ruta: [], minutos: 0, distancia: 0 };
+        }
+    }
+
+    const r = data?.routes?.[0];
+    if (!r) {
+        return { ok: false, ruta: [], minutos: 0, distancia: 0 };
+    }
+
+    const distanciaKm = Number((r.distance / 1000).toFixed(1));
+    let minutos = Math.round(r.duration / 60);
+    if (tiporuta === TIPOS_RUTA.PIE && usoFallback) {
+        minutos = Math.round((r.distance / 1000 / 4.8) * 60);
+    }
+
+    return {
+        ok: true,
+        ruta: (r.geometry?.coordinates || []).map((c) => [c[1], c[0]]),
+        minutos,
+        distancia: distanciaKm,
+    };
+}
 
 export const COORDENADAS_RD = {
     // Santo Domingo y Distrito Nacional
@@ -66,15 +200,23 @@ export const COORDENADAS_RD = {
 
 /**
  * Resuelve las coordenadas numéricas precisas { lat, lng } para una vacante.
+ * Si la IA no encontró la ubicación exacta del negocio, retorna null para no
+ * mostrar una ubicación falsa o engañosa en el mapa.
+ * 
  * @param {Object} payload Datos de la vacante seleccionada
- * @returns {{ lat: number, lng: number }} Coordenadas validadas
+ * @returns {{ lat: number, lng: number, exacto: boolean } | null} Coordenadas validadas o null
  */
 export function resolverCoordenadasVacante(payload) {
     if (!payload) {
-        return { lat: 18.4861, lng: -69.9312 }; // Santo Domingo por defecto
+        return null;
     }
 
-    // 1. Si la vacante ya trae latitud y longitud explícitas
+    // Si la IA o el backend determinó explícitamente que no existe ubicación exacta
+    if (payload.ubicacion_exacta === false || payload.ubicacion_exacta_encontrada === false) {
+        return null;
+    }
+
+    // 1. Si la vacante trae latitud y longitud numéricas válidas de la IA/geocodificador del negocio
     const lat = payload.latitud ?? payload.lat;
     const lng = payload.longitud ?? payload.lng ?? payload.lon;
 
@@ -82,19 +224,10 @@ export function resolverCoordenadasVacante(payload) {
         const numLat = parseFloat(lat);
         const numLng = parseFloat(lng);
         if (!isNaN(numLat) && !isNaN(numLng) && numLat !== 0 && numLng !== 0) {
-            return { lat: numLat, lng: numLng };
+            return { lat: numLat, lng: numLng, exacto: true };
         }
     }
 
-    // 2. Resolver por texto de Ubicación, Dirección, Sector o Nombre de Empresa
-    const textoBuscar = `${payload.Direccion || ''} ${payload.Ubicacion || ''} ${payload.sector || ''} ${payload.Nombre_Empresa || ''}`.toLowerCase();
-
-    for (const [clave, coords] of Object.entries(COORDENADAS_RD)) {
-        if (textoBuscar.includes(clave)) {
-            return { ...coords };
-        }
-    }
-
-    // 3. Fallback inteligente a Santo Domingo Centro
-    return { lat: 18.4861, lng: -69.9172 };
+    // 2. Si no se encontraron las coordenadas exactas del negocio, NO utilizar otras y retornar null
+    return null;
 }

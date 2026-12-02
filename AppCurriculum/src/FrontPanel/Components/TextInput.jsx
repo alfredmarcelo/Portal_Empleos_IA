@@ -1,4 +1,4 @@
-import React, { useRef, useLayoutEffect } from "react";
+import React, { useRef, useLayoutEffect, useState, useEffect } from "react";
 import { PiPaperclipBold } from "react-icons/pi";
 import { VscSend } from "react-icons/vsc";
 import { CgSpinner } from "react-icons/cg";
@@ -22,9 +22,58 @@ export default function TextInput({
   onKeyDown,
   loading = false,
   isLoading = false,
+  placeholder: customPlaceholder,
 }) {
   const isCargando = Boolean(loading || isLoading || hide);
   const textareaRef = useRef(null);
+
+  const [animatedPlaceholder, setAnimatedPlaceholder] = useState();
+
+  useEffect(() => {
+    if (customPlaceholder || inputText) return;
+
+    const phrases = [
+      "Busco algo de Ing. de Software",
+      "Necesito algo que ascienda a los 35k",
+      "Me gustaria trabajar de forma hibrida",
+    ];
+
+    let phraseIdx = 0;
+    let charIdx = 0;
+    let isDeleting = false;
+    let timerId = null;
+
+    const tick = () => {
+      const currentPhrase = phrases[phraseIdx];
+
+      if (isDeleting) {
+        charIdx = Math.max(0, charIdx - 1);
+      } else {
+        charIdx = Math.min(currentPhrase.length, charIdx + 1);
+      }
+
+      setAnimatedPlaceholder(currentPhrase.substring(0, charIdx));
+
+      let delay = isDeleting ? 30 : 70;
+
+      if (!isDeleting && charIdx === currentPhrase.length) {
+        delay = 2000; // Pausa al completar la frase
+        isDeleting = true;
+      } else if (isDeleting && charIdx === 0) {
+        isDeleting = false;
+        phraseIdx = (phraseIdx + 1) % phrases.length;
+        delay = 400; // Pausa antes de escribir el siguiente rol
+      }
+
+      timerId = setTimeout(tick, delay);
+    };
+
+    timerId = setTimeout(tick, 400);
+
+    return () => {
+      if (timerId) clearTimeout(timerId);
+    };
+  }, [customPlaceholder, inputText]);
 
   // Auto-ajustar altura antes de que el navegador pinte
   useLayoutEffect(() => {
@@ -76,7 +125,7 @@ export default function TextInput({
           value={inputText}
           onChange={(e) => setInputText(e.target.value)}
           onKeyDown={handleInternalKeyDown}
-          placeholder="Escribe el empleo que buscas..."
+          placeholder={customPlaceholder ?? (animatedPlaceholder || " ")}
           style={{
             width: textinputWidth,
             height: textinputheight,

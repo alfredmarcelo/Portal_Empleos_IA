@@ -40,3 +40,10 @@ Thumbs.db
 *.njsproj
 *.sln
 *.sw?
+
+# Credenciales y tokens locales (OAuth / APIs)
+client_secret*.json
+credentials.json
+token.json
+.env
+.env.*

@@ -1,0 +1,759 @@
+/* Estilos para el módulo de CV Enviados (Seguimiento de Postulaciones y Entrevistas) */
+
+.CvEnviados-Container {
+  position: relative;
+  z-index: 10;
+  width: 100%;
+  max-width: 1440px;
+  height: 100%;
+  max-height: calc(100vh - 75px);
+  display: flex;
+  flex-direction: column;
+  padding: 10px 24px 20px 24px;
+  box-sizing: border-box;
+  color: #f3f4f6;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  overflow: hidden;
+  user-select: none;
+}
+
+/* ─── BARRA SUPERIOR DEL MÓDULO ─── */
+.CvEnviados-TopBar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  margin-bottom: 14px;
+  flex-shrink: 0;
+}
+
+.CvEnviados-TitleGroup {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.CvEnviados-MainTitle {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
+  color: #ffffff;
+  margin: 0;
+}
+
+.CvEnviados-Counters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.CvEnviados-CounterBadge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.CvEnviados-CounterBadge.aceptadas {
+  background: rgba(34, 197, 94, 0.15);
+  border-color: rgba(34, 197, 94, 0.35);
+  color: #4ade80;
+}
+
+.CvEnviados-CounterBadge.denegadas {
+  background: rgba(239, 68, 68, 0.15);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #f87171;
+}
+
+.CvEnviados-CounterBadge.sin_respuesta {
+  background: rgba(156, 163, 175, 0.15);
+  border-color: rgba(156, 163, 175, 0.35);
+  color: #d1d5db;
+}
+
+.CvEnviados-ActionsGroup {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* Switcher de Vista (Columnas Figma vs 2 Filas) */
+.CvEnviados-ViewToggle {
+  display: inline-flex;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 20px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.CvEnviados-ToggleBtn {
+  background: transparent;
+  border: none;
+  color: #9ca3af;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 12px;
+  border-radius: 16px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.CvEnviados-ToggleBtn.active {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+}
+
+.CvEnviados-ToggleBtn:hover:not(.active) {
+  color: #ffffff;
+}
+
+.CvEnviados-CloseBtn {
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.CvEnviados-CloseBtn:hover {
+  background: rgba(255, 255, 255, 0.28);
+  transform: scale(1.05);
+}
+
+/* ─── CUERPO PRINCIPAL (KANBAN IZQUIERDA + DIVISOR + DETALLE DERECHA) ─── */
+.CvEnviados-Body {
+  display: flex;
+  flex-direction: row;
+  gap: 20px;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+/* ─── TABLERO DE LAS 3 COLUMNAS (ACEPTADAS, DENEGADAS, SIN RESPUESTA) ─── */
+.CvEnviados-Board {
+  display: flex;
+  flex-direction: row;
+  gap: 16px;
+  flex: 1.35;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 6px;
+}
+
+.CvEnviados-Column {
+  flex: 1;
+  min-width: 220px;
+  max-width: 280px;
+  display: flex;
+  flex-direction: column;
+  background: rgba(18, 18, 18, 0.45);
+  border-radius: 14px;
+  padding: 10px 10px 8px 10px;
+  box-sizing: border-box;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  backdrop-filter: blur(8px);
+  height: 100%;
+}
+
+.CvEnviados-ColumnHeader {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.CvEnviados-FrameLabel {
+  font-size: 11px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.45);
+  text-transform: capitalize;
+  margin: 0 0 2px 0;
+  letter-spacing: 0.2px;
+}
+
+.CvEnviados-ColumnTitle {
+  font-size: 14px;
+  font-weight: 700;
+  color: #ffffff;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.CvEnviados-ColumnBadge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #e5e7eb;
+}
+
+/* Lista de tarjetas dentro de cada columna (2 filas visibles cómodamente) */
+.CvEnviados-CardsList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  flex: 1;
+  padding-right: 4px;
+}
+
+/* Custom scrollbar para la lista */
+.CvEnviados-CardsList::-webkit-scrollbar,
+.CvEnviados-Board::-webkit-scrollbar,
+.CvEnviados-CardsRow::-webkit-scrollbar,
+.CvEnviados-TwoRowsBoard::-webkit-scrollbar,
+.CvEnviados-DetailPanel::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.CvEnviados-CardsList::-webkit-scrollbar-track,
+.CvEnviados-Board::-webkit-scrollbar-track,
+.CvEnviados-CardsRow::-webkit-scrollbar-track,
+.CvEnviados-TwoRowsBoard::-webkit-scrollbar-track,
+.CvEnviados-DetailPanel::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.03);
+}
+.CvEnviados-CardsList::-webkit-scrollbar-thumb,
+.CvEnviados-Board::-webkit-scrollbar-thumb,
+.CvEnviados-CardsRow::-webkit-scrollbar-thumb,
+.CvEnviados-TwoRowsBoard::-webkit-scrollbar-thumb,
+.CvEnviados-DetailPanel::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 4px;
+}
+
+/* ─── TABLERO EN 2 FILAS (MODO 2 FILAS) ─── */
+.CvEnviados-TwoRowsBoard {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 1.35;
+  min-width: 0;
+  height: 100%;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
+.CvEnviados-RowSection {
+  background: rgba(18, 18, 18, 0.45);
+  border-radius: 14px;
+  padding: 12px 14px;
+  box-sizing: border-box;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  backdrop-filter: blur(8px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.CvEnviados-RowHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  padding-bottom: 6px;
+}
+
+.CvEnviados-RowTitle {
+  font-size: 13px;
+  font-weight: 700;
+  color: #ffffff;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.CvEnviados-CardsRow {
+  display: flex;
+  flex-direction: row;
+  gap: 12px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+}
+
+.CvEnviados-CardsRow .CvEnviados-Card {
+  min-width: 230px;
+  max-width: 260px;
+  flex-shrink: 0;
+}
+
+/* ─── TARJETA DE VACANTE (RÉPLICA FIGMA) ─── */
+.CvEnviados-Card {
+  width: 100%;
+  min-height: 122px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 7px;
+  cursor: pointer;
+  position: relative;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+  backdrop-filter: blur(10px);
+}
+
+/* Tinte temático por estado (matching screenshot) */
+.CvEnviados-Card.aceptadas {
+  background: rgba(30, 48, 35, 0.88);
+  border: 1px solid rgba(74, 222, 128, 0.35);
+}
+.CvEnviados-Card.aceptadas:hover {
+  background: rgba(35, 58, 42, 0.95);
+  border-color: rgba(74, 222, 128, 0.6);
+  transform: translateY(-2px);
+  box-shadow: 0 4px 14px rgba(34, 197, 94, 0.2);
+}
+.CvEnviados-Card.aceptadas.selected {
+  background: rgba(38, 65, 46, 0.98);
+  border: 1.5px solid #4ade80;
+  box-shadow: 0 0 16px rgba(74, 222, 128, 0.4);
+}
+
+.CvEnviados-Card.denegadas {
+  background: rgba(56, 34, 38, 0.88);
+  border: 1px solid rgba(248, 113, 113, 0.35);
+}
+.CvEnviados-Card.denegadas:hover {
+  background: rgba(68, 38, 43, 0.95);
+  border-color: rgba(248, 113, 113, 0.6);
+  transform: translateY(-2px);
+  box-shadow: 0 4px 14px rgba(239, 68, 68, 0.2);
+}
+.CvEnviados-Card.denegadas.selected {
+  background: rgba(76, 40, 46, 0.98);
+  border: 1.5px solid #f87171;
+  box-shadow: 0 0 16px rgba(248, 113, 113, 0.4);
+}
+
+.CvEnviados-Card.sin_respuesta {
+  background: rgba(34, 34, 34, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.CvEnviados-Card.sin_respuesta:hover {
+  background: rgba(44, 44, 44, 0.96);
+  border-color: rgba(255, 255, 255, 0.3);
+  transform: translateY(-2px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+}
+.CvEnviados-Card.sin_respuesta.selected {
+  background: rgba(48, 48, 48, 0.98);
+  border: 1.5px solid rgba(255, 255, 255, 0.5);
+  box-shadow: 0 0 14px rgba(255, 255, 255, 0.2);
+}
+
+.CvEnviados-CardHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.CvEnviados-CardTitle {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  margin: 0;
+  color: #ffffff;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.CvEnviados-ModalidadTag {
+  font-size: 10px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #d1d5db;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.CvEnviados-CardDetails {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 3px;
+  padding-right: 28px;
+}
+
+.CvEnviados-CardDetailRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #d1d5db;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.CvEnviados-CardDetailRow svg {
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.CvEnviados-CardDetailText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Círculo indicador en la esquina inferior derecha */
+.CvEnviados-StatusCircle {
+  position: absolute;
+  bottom: 9px;
+  right: 10px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  transition: transform 0.2s ease;
+}
+
+.CvEnviados-StatusCircle.aceptadas {
+  background: #4ade80;
+  box-shadow: 0 0 6px rgba(74, 222, 128, 0.6);
+}
+.CvEnviados-StatusCircle.denegadas {
+  background: #f87171;
+  box-shadow: 0 0 6px rgba(248, 113, 113, 0.6);
+}
+.CvEnviados-StatusCircle.sin_respuesta {
+  background: #9ca3af;
+  box-shadow: 0 0 4px rgba(156, 163, 175, 0.4);
+}
+
+.CvEnviados-Card:hover .CvEnviados-StatusCircle {
+  transform: scale(1.15);
+}
+
+/* ─── LÍNEA DIVISORIA VERTICAL ─── */
+.CvEnviados-DividerLine {
+  width: 1px;
+  background: rgba(255, 255, 255, 0.16);
+  height: 98%;
+  align-self: center;
+  flex-shrink: 0;
+}
+
+/* ─── PANEL DERECHO DE DETALLE (FIGMA FRAME DERECHO) ─── */
+.CvEnviados-DetailPanel {
+  flex: 1.1;
+  min-width: 320px;
+  max-width: 480px;
+  height: 100%;
+  border-radius: 16px;
+  background: rgba(22, 22, 22, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(20px);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.45);
+  box-sizing: border-box;
+  padding: 18px 20px 24px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.CvEnviados-DetailEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.45);
+  gap: 12px;
+  padding: 30px;
+}
+
+.CvEnviados-DetailEmptyIcon {
+  opacity: 0.3;
+}
+
+.CvEnviados-DetailHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  padding-bottom: 12px;
+}
+
+.CvEnviados-DetailStatusBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  padding: 4px 10px;
+  border-radius: 20px;
+  width: fit-content;
+}
+
+.CvEnviados-DetailStatusBadge.aceptadas {
+  background: rgba(34, 197, 94, 0.2);
+  color: #4ade80;
+  border: 1px solid rgba(74, 222, 128, 0.4);
+}
+.CvEnviados-DetailStatusBadge.denegadas {
+  background: rgba(239, 68, 68, 0.2);
+  color: #f87171;
+  border: 1px solid rgba(248, 113, 113, 0.4);
+}
+.CvEnviados-DetailStatusBadge.sin_respuesta {
+  background: rgba(156, 163, 175, 0.2);
+  color: #d1d5db;
+  border: 1px solid rgba(156, 163, 175, 0.4);
+}
+
+.CvEnviados-DetailPuesto {
+  font-size: 17px;
+  font-weight: 700;
+  color: #ffffff;
+  margin: 0;
+  line-height: 1.3;
+}
+
+.CvEnviados-DetailEmpresa {
+  font-size: 13px;
+  font-weight: 500;
+  color: #9ca3af;
+  margin: 0;
+}
+
+/* Callout dinámico según estado */
+.CvEnviados-StatusCallout {
+  border-radius: 10px;
+  padding: 12px 14px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.CvEnviados-StatusCallout.aceptadas {
+  background: rgba(34, 197, 94, 0.12);
+  border: 1px solid rgba(74, 222, 128, 0.35);
+  color: #dcfce7;
+}
+
+.CvEnviados-StatusCallout.denegadas {
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  color: #fee2e2;
+}
+
+.CvEnviados-StatusCallout.sin_respuesta {
+  background: rgba(156, 163, 175, 0.12);
+  border: 1px solid rgba(156, 163, 175, 0.25);
+  color: #e5e7eb;
+}
+
+.CvEnviados-CalloutTitle {
+  font-weight: 700;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.CvEnviados-CalloutInfoRow {
+  display: flex;
+  gap: 6px;
+  font-size: 12px;
+  color: #f3f4f6;
+}
+
+.CvEnviados-CalloutLabel {
+  font-weight: 600;
+  color: #9ca3af;
+}
+
+/* Grid de datos compactos */
+.CvEnviados-DetailGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.CvEnviados-DetailCell {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.CvEnviados-DetailCell.full-width {
+  grid-column: 1 / -1;
+}
+
+.CvEnviados-CellLabel {
+  font-size: 10px;
+  text-transform: uppercase;
+  color: #9ca3af;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+}
+
+.CvEnviados-CellValue {
+  font-size: 12px;
+  font-weight: 600;
+  color: #ffffff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Secciones de texto */
+.CvEnviados-DetailSection {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.CvEnviados-SectionHeading {
+  font-size: 12px;
+  font-weight: 700;
+  color: #9ca3af;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  margin: 0;
+}
+
+.CvEnviados-SectionText {
+  font-size: 12px;
+  line-height: 1.45;
+  color: #d1d5db;
+  margin: 0;
+}
+
+.CvEnviados-RequirementsList {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: #d1d5db;
+  line-height: 1.4;
+}
+
+/* Barra de acciones para mover de estado */
+.CvEnviados-StateActions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  margin-top: auto;
+}
+
+.CvEnviados-StateActionsTitle {
+  font-size: 11px;
+  font-weight: 600;
+  color: #9ca3af;
+  text-transform: uppercase;
+}
+
+.CvEnviados-StateButtonsRow {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.CvEnviados-StateBtn {
+  flex: 1;
+  min-width: 90px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  transition: all 0.18s ease;
+}
+
+.CvEnviados-StateBtn.to-aceptada {
+  background: rgba(34, 197, 94, 0.15);
+  border-color: rgba(74, 222, 128, 0.4);
+  color: #4ade80;
+}
+.CvEnviados-StateBtn.to-aceptada:hover {
+  background: rgba(34, 197, 94, 0.28);
+}
+
+.CvEnviados-StateBtn.to-denegada {
+  background: rgba(239, 68, 68, 0.15);
+  border-color: rgba(248, 113, 113, 0.4);
+  color: #f87171;
+}
+.CvEnviados-StateBtn.to-denegada:hover {
+  background: rgba(239, 68, 68, 0.28);
+}
+
+.CvEnviados-StateBtn.to-sin_respuesta {
+  background: rgba(156, 163, 175, 0.15);
+  border-color: rgba(156, 163, 175, 0.4);
+  color: #d1d5db;
+}
+.CvEnviados-StateBtn.to-sin_respuesta:hover {
+  background: rgba(156, 163, 175, 0.28);
+}
+
+/* Responsive */
+@media (max-width: 1024px) {
+  .CvEnviados-Body {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .CvEnviados-DividerLine {
+    width: 100%;
+    height: 1px;
+  }
+  .CvEnviados-DetailPanel {
+    max-width: 100%;
+    min-height: 350px;
+  }
+}
+

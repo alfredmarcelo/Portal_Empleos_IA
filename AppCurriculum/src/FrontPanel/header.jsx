@@ -4,14 +4,18 @@ import { IoSunnyOutline } from "react-icons/io5";
 import { SiRobotframework } from "react-icons/si";
 import { HiSun } from "react-icons/hi";
 import { useTheme } from "./ThemeContext";
+import { useAuth } from "./AuthContext";
 import NavSections from "./Components/NavSections";
+import CV_enviados_Screen from "./Components/CV_enviados_Screen";
 import FrameAnimation from "./Components/FrameAnimation";
+import Curriculum_Screen from "./Components/Curriculum_Screen";
 import video from "../assets/drawing_animation.mp4";
 import video2 from "../assets/video2.mp4";
 import video3 from "../assets/video3.mp4";
 
-export default function Header() {
+export default function Header({ currentPath = "/", onNavigate = null }) {
   const { mode, toggleMode } = useTheme();
+  const { usuario, estaAutenticado, cerrarSesion } = useAuth();
   const [activeSection, setActiveSection] = useState(null);
 
   const video1Ref = useRef(null);
@@ -21,11 +25,31 @@ export default function Header() {
   const [video2Started, setVideo2Started] = useState(false);
   const [video3Started, setVideo3Started] = useState(false);
 
+  const irARegistro = () => {
+    setActiveSection(null);
+    if (onNavigate) {
+      onNavigate("/registro");
+    } else {
+      window.history.pushState({}, "", "/registro");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }
+  };
+
   const handleToggleSection = (sectionId) => {
+    if (!estaAutenticado) {
+      irARegistro();
+      return;
+    }
     setActiveSection((prev) => (prev === sectionId ? null : sectionId));
   };
 
-  const isExpanded = Boolean(activeSection);
+  const isExpanded = Boolean(estaAutenticado && activeSection);
+
+  useEffect(() => {
+    if (!estaAutenticado && activeSection) {
+      setActiveSection(null);
+    }
+  }, [estaAutenticado, activeSection]);
 
   useEffect(() => {
     const handleClickOutside = (e) => {
@@ -113,6 +137,9 @@ export default function Header() {
             id="Logo"
             onClick={() => {
               setActiveSection(null);
+              if (onNavigate && currentPath !== "/") {
+                onNavigate("/");
+              }
               window.dispatchEvent(new CustomEvent('reset-home-search'));
             }}
             style={{ cursor: "pointer" }}
@@ -124,6 +151,9 @@ export default function Header() {
             id="NombreDePagina"
             onClick={() => {
               setActiveSection(null);
+              if (onNavigate && currentPath !== "/") {
+                onNavigate("/");
+              }
               window.dispatchEvent(new CustomEvent('reset-home-search'));
             }}
             style={{ cursor: "pointer" }}
@@ -134,16 +164,67 @@ export default function Header() {
         <NavSections
           activeSection={activeSection}
           onSelectSection={handleToggleSection}
+          isAuthenticated={estaAutenticado}
         />
         <div id="Modo_claro_oscuro">
-          {mode === "dark" ? (
-            <HiSun size={25} color="var(--icon-color)" onClick={toggleMode} />
+          {estaAutenticado ? (
+            <>
+              <span className="Nav-Section-Item" style={{ fontSize: "15px", cursor: "default" }}>
+                {usuario?.nombre || usuario?.correo_personal || "Mi cuenta"}
+              </span>
+              <span
+                role="button"
+                tabIndex={0}
+                className="Nav-Section-Item"
+                style={{ fontSize: "15px", cursor: "pointer" }}
+                onClick={() => {
+                  setActiveSection(null);
+                  cerrarSesion();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setActiveSection(null);
+                    cerrarSesion();
+                  }
+                }}
+              >
+                Cerrar sesión
+              </span>
+            </>
           ) : (
-            <IoSunnyOutline
-              size={25}
-              color="var(--icon-color)"
-              onClick={toggleMode}
-            />
+            <>
+              <span
+                role="button"
+                tabIndex={0}
+                className={`Nav-Section-Item ${currentPath === "/registro" ? "active" : ""}`}
+                style={{ fontSize: "15px", cursor: "pointer" }}
+                onClick={irARegistro}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    irARegistro();
+                  }
+                }}
+              >
+                Iniciar Sesion
+              </span>
+              <span
+                role="button"
+                tabIndex={0}
+                className={`Nav-Section-Item ${currentPath === "/registro" ? "active" : ""}`}
+                style={{ fontSize: "15px", cursor: "pointer" }}
+                onClick={irARegistro}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    irARegistro();
+                  }
+                }}
+              >
+                Registrarse
+              </span>
+            </>
           )}
         </div>
       </div>
@@ -184,6 +265,13 @@ export default function Header() {
         >
           <source src={video3} type="video/mp4" />
         </video>
+
+        {estaAutenticado && activeSection === "cv_enviados" && (
+          <CV_enviados_Screen />
+        )}
+        {estaAutenticado && activeSection === "curriculum" && (
+          <Curriculum_Screen />
+        )}
       </div>
     </div>
   );

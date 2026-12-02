@@ -2,8 +2,8 @@ import L from 'leaflet';
 
 const Cordenadas_metro = {
     Mama_Tingo: {
-        lat: 18.54683677584288,
-        lng: -69.90132647494613
+        lat: 18.546653693247656,
+        lng: -69.9012406728473
     },
     Juan_Pablo_Duarte: {
         lat: 18.481672336845858,
@@ -64,6 +64,10 @@ const Cordenadas_metro = {
     Gregorio_luperon: {
         lat: 18.530029770972618,
         lng: -69.90861664567248
+    },
+    Freddy_Beras_Goico: {
+        lat: 18.482820350979388,
+        lng: -69.93089568078703
     }
 }
 

@@ -2,58 +2,127 @@ from fastapi import FastAPI
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 from typing import Any
+import asyncio
+
+# --- Parche de resiliencia para Uvicorn (evita cierre prematuro de sockets en consultas de IA) ---
+try:
+    import uvicorn.protocols.http.h11_impl as h11_mod
+    import h11
+
+    orig_init = h11_mod.H11Protocol.__init__
+    def patched_init(self, config, *args, **kwargs):
+        config.timeout_keep_alive = 600  # 10 minutos
+        orig_init(self, config, *args, **kwargs)
+        self.timeout_keep_alive = 600
+
+    h11_mod.H11Protocol.__init__ = patched_init
+
+    orig_handler = h11_mod.H11Protocol.timeout_keep_alive_handler
+    def safe_timeout_keep_alive_handler(self):
+        # Si la conexión está esperando la respuesta generada por Ollama/SearXNG, NO cerrar el socket
+        if hasattr(self, 'conn') and self.conn is not None:
+            try:
+                if self.conn.our_state is not h11.DONE or self.conn.their_state is not h11.DONE:
+                    return
+            except Exception:
+                pass
+        orig_handler(self)
+
+    h11_mod.H11Protocol.timeout_keep_alive_handler = safe_timeout_keep_alive_handler
+except Exception as e:
+    print(f"Aviso: No se pudo aplicar parche a H11Protocol: {e}")
+# -------------------------------------------------------------------------------------------------
 from Qdrant_search import buscar
 import httpx
 import json
-from IA_Chat import route as IA_Chat
-
-COORDS_RD = {
-    'la romana': (18.4273, -68.9728),
-    'santo domingo este': (18.4884, -69.8571),
-    'santo domingo oeste': (18.4905, -69.9912),
-    'herrera': (18.4682, -69.9733),
-    'bavaro': (18.6813, -68.4443),
-    'bávaro': (18.6813, -68.4443),
-    'punta cana': (18.5601, -68.3725),
-    'hato del yaque': (19.4358, -70.7672),
-    'santiago': (19.4517, -70.6970),
-    'santiago de los caballeros': (19.4517, -70.6970),
-    'el millón': (18.4687, -69.9472),
-    'el millon': (18.4687, -69.9472),
-    'sector renacimiento': (18.4485, -69.9675),
-    'renacimiento': (18.4485, -69.9675),
-    'winston churchill': (18.4719, -69.9405),
-    'piantini': (18.4740, -69.9360),
-    'naco': (18.4764, -69.9270),
-    'bella vista': (18.4550, -69.9500),
-    'barahona': (18.2085, -71.1008),
-    'san juan': (18.8059, -71.2299),
-    'ciudad nueva': (18.4716, -69.8890),
-    'zona colonial': (18.4735, -69.8856),
-    'distrito nacional': (18.4861, -69.9312),
-    'santo domingo': (18.4861, -69.9312),
-}
+from IA_Chat import route as IA_Chat, Abrir_session_Chat, prompt as IA_Prompt
+from chat_ollama import route as chat_ollama_route
+from cv_parser import router as cv_parser_route
+from curriculums_db import router as curriculums_route, init_curriculums_db
+from aplicacion_api import router as aplicacion_route, pav
+from correo_verificacion_api import router as correo_verificacion_route
 
 def resolver_coordenadas(payload: dict) -> tuple:
+    """
+    Retorna (latitud, longitud) solo si existen coordenadas numéricas exactas
+    en el payload de la vacante. Si no se encontraron coordenadas exactas,
+    retorna (None, None) sin utilizar coordenadas por defecto.
+    """
     lat = payload.get('latitud')
     lng = payload.get('longitud')
     if lat is not None and lng is not None:
         try:
-            return float(lat), float(lng)
+            n_lat = float(lat)
+            n_lng = float(lng)
+            if n_lat != 0 and n_lng != 0:
+                return n_lat, n_lng
         except (ValueError, TypeError):
             pass
-    texto = f"{payload.get('Ubicacion', '')} {payload.get('Direccion', '')} {payload.get('sector', '')}".lower()
-    for k, v in COORDS_RD.items():
-        if k in texto:
-            return v
-    return 18.4861, -69.9312
+    # Si no se encontraron coordenadas exactas, dejar el campo vacío
+    return None, None
+
+import time
 
 app = FastAPI()
+
+@app.middleware("http")
+async def log_requests(request, call_next):
+    t0 = time.time()
+    origin = request.headers.get("origin", "no-origin")
+    path = request.url.path
+    method = request.method
+    client = request.client.host if request.client else "unknown"
+    log_line = f"[{time.strftime('%X')}] INCOMING: {method} {path} from {client} (origin={origin})\n"
+    with open("/tmp/uvicorn_requests.log", "a") as f:
+        f.write(log_line)
+    try:
+        response = await call_next(request)
+        elapsed = time.time() - t0
+        log_line2 = f"[{time.strftime('%X')}] FINISHED: {method} {path} -> {response.status_code} in {elapsed:.2f}s\n"
+        with open("/tmp/uvicorn_requests.log", "a") as f:
+            f.write(log_line2)
+        response.headers["Keep-Alive"] = "timeout=600, max=1000"
+        response.headers["Connection"] = "keep-alive"
+        return response
+    except Exception as e:
+        elapsed = time.time() - t0
+        log_line3 = f"[{time.strftime('%X')}] ERROR: {method} {path} -> {e} in {elapsed:.2f}s\n"
+        with open("/tmp/uvicorn_requests.log", "a") as f:
+            f.write(log_line3)
+        raise
+
 app.include_router(IA_Chat)
+app.include_router(chat_ollama_route)
+app.include_router(cv_parser_route)
+app.include_router(curriculums_route)
+app.include_router(aplicacion_route)
+app.include_router(correo_verificacion_route)
+
+# Inicializar colección de currículums en MongoDB si está vacía
+try:
+    init_curriculums_db()
+except Exception as e:
+    print(f"Aviso al conectar con MongoDB: {e}")
+
+@app.get('/test_delay/{delay_seconds}')
+@app.post('/test_delay/{delay_seconds}')
+@app.get('/users/test_delay/{delay_seconds}')
+@app.post('/users/test_delay/{delay_seconds}')
+async def test_delay_endpoint(delay_seconds: int):
+    await asyncio.sleep(delay_seconds)
+    return {"status": "ok", "delayed": delay_seconds}
+
+@app.post('/api/Chat_llm')
+@app.post('/api/Chat_llm/')
+@app.post('/Chat_llm')
+@app.post('/Chat_llm/')
+async def forward_chat_llm(datos_prompt: IA_Prompt):
+    return await Abrir_session_Chat(datos_prompt)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
+    allow_origin_regex=r".*",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -74,25 +143,7 @@ def obtener_datos(datos: datos):
 @app.post('/pruebas_frontend/')
 async def obtener_prompt_usuario(prompt: user_prompt):
     print(f'buscando vacante para prompt: "{prompt.prompt}"')
-    # 1. Intentar a través de n8n si está disponible
-    try:
-        async with httpx.AsyncClient(timeout=12) as client:
-            resp = await client.post(
-                url='http://localhost:5678/webhook-test/78c7647f-80d1-45ef-91f0-c83821d935e5',
-                json=prompt.prompt
-            )
-            if resp.status_code == 200:
-                jsondata = resp.json()
-                print("Respuesta de n8n recibida exitosamente")
-                if jsondata.get('res') == 'Vacio':
-                    return {'datos': 'Vacio'}
-                return {'datos': jsondata}
-            else:
-                print(f"n8n retornó código {resp.status_code}, usando búsqueda directa en Qdrant...")
-    except Exception as e:
-        print(f"n8n no disponible o timeout ({e}), usando búsqueda directa en Qdrant...")
-
-    # 2. Fallback directo a Qdrant si n8n no responde
+    # Búsqueda directa en Qdrant (evitando n8n por el momento)
     try:
         qdrant_res = buscar(datos(payloads={}, texto=prompt.prompt))
         puntos = getattr(qdrant_res, 'points', [])
@@ -106,6 +157,25 @@ async def obtener_prompt_usuario(prompt: user_prompt):
             c_lat, c_lng = resolver_coordenadas(payload)
             payload['latitud'] = c_lat
             payload['longitud'] = c_lng
+            payload['ubicacion_exacta'] = bool(c_lat is not None and c_lng is not None)
+            if c_lat is None or c_lng is None:
+                payload['info_ubicacion'] = "No se encontraron coordenadas del sitio"
+
+            match_json = pav.resolver_vacante_desde_json(
+                id_oferta=payload.get("id_oferta") or getattr(p, 'id', None),
+                url_vacante=payload.get("URL") or payload.get("url_oferta"),
+                puesto=payload.get("Puesto"),
+                empresa=payload.get("Nombre_Empresa"),
+            )
+            payload['disponible_automatizacion'] = bool(match_json)
+            if match_json:
+                if not payload.get("URL"):
+                    payload["URL"] = match_json.get("url_oferta") or ""
+                if not payload.get("url_oferta"):
+                    payload["url_oferta"] = match_json.get("url_oferta") or ""
+                if not payload.get("url_postular"):
+                    payload["url_postular"] = match_json.get("url_postular") or ""
+
             vacantes_list.append({
                 "id": getattr(p, 'id', None),
                 "payload": payload

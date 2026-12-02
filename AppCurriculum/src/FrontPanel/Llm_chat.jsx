@@ -1,9 +1,11 @@
 import React, { useState, useRef, useEffect } from 'react';
 import TextInput from "./Components/TextInput";
-import Markdown from 'react-markdown'
+import Markdown from 'react-markdown';
+import TypewriterMarkdown from "./Components/TypewriterMarkdown";
+import { postChatPrompt } from "./chatTransport";
 import "./Styles/llm_chat.css";
 
-export default function Llm_chat({ SCREEN_STATES, setScreenState, handleSearch, set_vacio }) {
+export default function Llm_chat({ SCREEN_STATES, setOfertas, setScreenState, handleSearch, set_vacio }) {
     // Determine initial message based on prop
     const initialMessage = set_vacio
         ? "Lo siento, no encontré vacantes para esa área. ¿Quieres intentar otra búsqueda?"
@@ -23,53 +25,48 @@ export default function Llm_chat({ SCREEN_STATES, setScreenState, handleSearch, 
         scrollToBottom();
     }, [messages]);
 
-    const handleFetch = async () => {
-        const res = await fetch("http://localhost:8000/users/Chat_llm/", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-                ususario_respuesta: inputValue,
-            }),
-        });
+    const handleFetch = async (mensajeUsuario) => {
+        const promptToSend = mensajeUsuario || inputValue.trim();
+        if (!promptToSend) return;
+        let data = null;
+        try {
+            data = await postChatPrompt({
+                ususario_respuesta: promptToSend,
+                prompt: promptToSend,
+            });
+        } catch (err) {
+            console.warn("Llm_chat error al consultar chat IA:", err.message);
+        }
 
-        if (res.ok) {
-            const data = await res.json();
-            if (data.IA_text) {
+        if (data) {
+            if (data.IA_text && data.datos && typeof setOfertas === "function") {
                 setOfertas(data.datos);
                 setScreenState(SCREEN_STATES.RESULTS);
             } else {
                 setMessages(prev => [...prev, {
                     id: Date.now() + 1,
-                    text: data.output,
-                    sender: 'ai'
+                    text: data.output || data.response || data.message?.content || "No se obtuvo respuesta.",
+                    sender: 'ai',
+                    isNew: true
                 }]);
             }
         }
     };
 
     const handleSendMessage = () => {
-        if (!inputValue.trim()) return;
+        const text = inputValue.trim();
+        if (!text) return;
 
         const newMessage = {
             id: Date.now(),
-            text: inputValue,
+            text: text,
             sender: 'user'
         };
 
         setMessages(prev => [...prev, newMessage]);
         setInputValue("");
 
-        handleFetch();
-        // // Simulate AI response
-        // setTimeout(() => {
-        //     setMessages(prev => [...prev, {
-        //         id: Date.now() + 1,
-        //         text: "Entiendo. Estoy procesando tu solicitud...",
-        //         sender: 'ai'
-        //     }]);
-        // }, 1000);
+        handleFetch(text);
     };
 
     const handleKeyDown = (e) => {
@@ -91,9 +88,15 @@ export default function Llm_chat({ SCREEN_STATES, setScreenState, handleSearch, 
                         className={`Message-Wrapper ${msg.sender === 'user' ? 'User' : 'AI'}`}
                     >
                         <div className="Message-Bubble">
-                            <Markdown>
-                                {msg.text}
-                            </Markdown>
+                            {msg.sender === 'ai' ? (
+                                <TypewriterMarkdown
+                                    content={msg.text}
+                                    isNew={msg.isNew}
+                                    onUpdate={scrollToBottom}
+                                />
+                            ) : (
+                                msg.text
+                            )}
                         </div>
                     </div>
                 ))}

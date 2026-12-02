@@ -1,0 +1,2105 @@
+import React, { useState, useRef, useEffect } from "react";
+import "./Styles/Curriculum_Styles.css";
+import { IoDocumentTextOutline, IoPersonOutline, IoMailOutline, IoCallOutline, IoLocationOutline, IoBriefcaseOutline, IoSchoolOutline, IoSparklesOutline, IoStarOutline, IoStar, IoLanguageOutline, IoRibbonOutline, IoCodeSlashOutline, IoLinkOutline } from "react-icons/io5";
+import { FiPlus, FiTrash2, FiCopy, FiDownload, FiCheck, FiX, FiUploadCloud, FiSave, FiRotateCcw } from "react-icons/fi";
+import { SiMongodb } from "react-icons/si";
+import { CgSpinner } from "react-icons/cg";
+
+
+async function apiFetch(path, options = {}) {
+    const isBrowser = typeof window !== "undefined";
+    const hostname = isBrowser ? window.location.hostname : "127.0.0.1";
+    const cleanPath = path.startsWith("/") ? path : `/${path}`;
+    const endpoints = [
+        cleanPath,
+        `http://127.0.0.1:8000${cleanPath}`,
+        `http://${hostname}:8000${cleanPath}`
+    ];
+    for (const ep of endpoints) {
+        try {
+            const res = await fetch(ep, options);
+            if (res.ok) {
+                return await res.json();
+            }
+        } catch (err) {
+            // Continúa al siguiente endpoint de respaldo
+        }
+    }
+    return null;
+}
+
+function generarCvVacio() {
+    return {
+        id: Date.now(),
+        nombre: "Nuevo Curriculum",
+        profesion: "Sin definir",
+        fecha: new Date().toLocaleDateString("es-DO", { day: "numeric", month: "short", year: "numeric" }),
+        principal: false,
+        formato: "harvard",
+        datos: {
+            nombreCompleto: "",
+            profesionTitulo: "",
+            email: "",
+            telefono: "",
+            ubicacion: "",
+            resumen: "",
+            habilidades: [],
+            experiencia: [{ puesto: "", empresa: "", periodo: "", descripcion: "" }],
+            educacion: [{ titulo: "", institucion: "", periodo: "" }],
+            certificaciones: [],
+            idiomas: [],
+            proyectos: [],
+            enlaces: { linkedin: "", github: "", portafolio: "" }
+        }
+    };
+}
+
+function parsearAnioFin(periodo) {
+    if (!periodo || typeof periodo !== "string") return 0;
+    const str = periodo.toLowerCase().trim();
+    if (str.includes("presente") || str.includes("actual") || str.includes("currently")) {
+        return 9999;
+    }
+    const matches = str.match(/\b(19\d{2}|20\d{2})\b/g);
+    if (!matches || matches.length === 0) return 0;
+    return parseInt(matches[matches.length - 1], 10);
+}
+
+function ordenarCronologicoInverso(lista) {
+    if (!Array.isArray(lista)) return [];
+    return [...lista].sort((a, b) => {
+        const anioA = parsearAnioFin(a?.periodo);
+        const anioB = parsearAnioFin(b?.periodo);
+        return anioB - anioA;
+    });
+}
+
+export default function Curriculum_screen() {
+    const defaultCv = useRef(generarCvVacio()).current;
+    const [curriculums, setCurriculums] = useState([defaultCv]);
+    const [selectedCvId, setSelectedCvId] = useState(defaultCv.id);
+    const [formato, setFormato] = useState("harvard");
+    const [nuevaHabilidad, setNuevaHabilidad] = useState("");
+    const [isUploading, setIsUploading] = useState(false);
+    const [uploadStatus, setUploadStatus] = useState("");
+    const [dbStatus, setDbStatus] = useState("MongoDB conectado");
+    const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+    const [isSaving, setIsSaving] = useState(false);
+    const [saveSuccess, setSaveSuccess] = useState(false);
+    const [isBeautifying, setIsBeautifying] = useState(false);
+    const [beautifyInfo, setBeautifyInfo] = useState(null);
+    const [beautifyError, setBeautifyError] = useState("");
+    const [showOptionalSections, setShowOptionalSections] = useState(false);
+    const fileInputRef = useRef(null);
+
+    // Cargar currículums de los usuarios desde MongoDB al iniciar
+    useEffect(() => {
+        let isMounted = true;
+        const cargarDeMongo = async () => {
+            const data = await apiFetch("/api/curriculums");
+            if (!isMounted) return;
+            if (data && Array.isArray(data.curriculums) && data.curriculums.length > 0) {
+                setCurriculums(data.curriculums);
+                const principal = data.curriculums.find(c => c.principal);
+                setSelectedCvId(principal ? principal.id : data.curriculums[0].id);
+            }
+        };
+        cargarDeMongo();
+        return () => { isMounted = false; };
+    }, []);
+
+    const listaCurriculums = Array.isArray(curriculums) ? curriculums : [];
+    const cvActual = listaCurriculums.find(cv => String(cv?.id) === String(selectedCvId)) || listaCurriculums[0] || defaultCv;
+    const datos = cvActual?.datos || {};
+    const enlaces = datos.enlaces && typeof datos.enlaces === "object" ? datos.enlaces : {};
+    const listaEnlaces = [enlaces.linkedin, enlaces.github, enlaces.portafolio].filter(Boolean);
+    const tieneEnlaces = listaEnlaces.length > 0;
+    const tieneIdiomas = Array.isArray(datos.idiomas) && datos.idiomas.some(i => i?.idioma || i?.nivel);
+    const tieneCertificaciones = Array.isArray(datos.certificaciones) && datos.certificaciones.some(c => c?.titulo || c?.institucion);
+    const tieneProyectos = Array.isArray(datos.proyectos) && datos.proyectos.some(p => p?.nombre || p?.descripcion);
+    const mostrarBannerBeautify = Boolean(beautifyError) || (beautifyInfo && String(beautifyInfo.cvId) === String(cvActual?.id));
+
+    // Sincronizar formato con el CV seleccionado
+    useEffect(() => {
+        if (cvActual?.formato) {
+            setFormato(cvActual.formato);
+        } else {
+            setFormato("harvard");
+        }
+    }, [selectedCvId, cvActual?.formato]);
+
+    // Resetear indicador de cambios sin guardar al cambiar de CV
+    useEffect(() => {
+        setHasUnsavedChanges(false);
+        setSaveSuccess(false);
+        setBeautifyError("");
+        setShowOptionalSections(false);
+    }, [selectedCvId]);
+
+    const cambiarFormato = (nuevoFormato) => {
+        setFormato(nuevoFormato);
+        actualizarCvActual({ formato: nuevoFormato });
+    };
+
+    // Embellecer CV con IA local sin inventar información
+    const embellecerConIA = async () => {
+        if (!cvActual || isBeautifying || isSaving) return;
+        setIsBeautifying(true);
+        setBeautifyError("");
+
+        const snapshotPrevio = JSON.parse(JSON.stringify(cvActual));
+        const isBrowser = typeof window !== "undefined";
+        const hostname = isBrowser ? window.location.hostname : "127.0.0.1";
+        const endpoints = [
+            "/api/beautify_cv",
+            "http://127.0.0.1:8000/api/beautify_cv",
+            `http://${hostname}:8000/api/beautify_cv`
+        ];
+
+        try {
+            let result = null;
+            let errorDetail = "";
+
+            for (const ep of endpoints) {
+                try {
+                    const res = await fetch(ep, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ cv: cvActual })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (res.ok && data?.cv) {
+                        result = data;
+                        break;
+                    }
+                    errorDetail = data?.detail || `Error HTTP ${res.status}`;
+                    if (res.status >= 400 && res.status < 500) {
+                        break;
+                    }
+                } catch (err) {
+                    errorDetail = err?.message || "No se pudo conectar con el servidor backend";
+                }
+            }
+
+            if (!result || !result.cv) {
+                setBeautifyError(errorDetail || "No se pudo embellecer el currículum con la IA local.");
+                return;
+            }
+
+            actualizarCvActual(cv => ({
+                ...cv,
+                profesion: result.cv.profesion || cv.profesion,
+                datos: result.cv.datos || cv.datos
+            }));
+
+            setBeautifyInfo({
+                cvId: cvActual.id,
+                model: result.model_used || "IA local",
+                camposExtra: Array.isArray(result.campos_extra_activos) ? result.campos_extra_activos : [],
+                snapshot: snapshotPrevio
+            });
+        } catch (err) {
+            console.error("Error embelleciendo CV:", err);
+            setBeautifyError("Error inesperado al embellecer el currículum con IA.");
+        } finally {
+            setIsBeautifying(false);
+        }
+    };
+
+    const deshacerEmbellecimiento = () => {
+        if (!beautifyInfo?.snapshot) return;
+        const snap = beautifyInfo.snapshot;
+        setCurriculums(prev =>
+            (Array.isArray(prev) ? prev : []).map(c => String(c?.id) === String(snap.id) ? snap : c)
+        );
+        setBeautifyInfo(null);
+        setHasUnsavedChanges(false);
+    };
+
+    // Guardado manual explícito a MongoDB (activado por botón o Ctrl+S)
+    const guardarCurriculum = async () => {
+        if (!cvActual || !cvActual.id || isSaving) return;
+        setIsSaving(true);
+        setDbStatus("Guardando en MongoDB...");
+        try {
+            const res = await apiFetch(`/api/curriculums/${cvActual.id}`, {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(cvActual)
+            });
+            setDbStatus("MongoDB sincronizado");
+            setHasUnsavedChanges(false);
+            setSaveSuccess(true);
+            setBeautifyInfo(null);
+            setTimeout(() => setSaveSuccess(false), 2500);
+        } catch (err) {
+            console.error("Error al guardar currículum:", err);
+            setDbStatus("Error al guardar");
+            alert("No se pudo guardar el currículum en MongoDB. Verifica que el servidor backend esté en ejecución.");
+        } finally {
+            setIsSaving(false);
+        }
+    };
+
+    // Atajo de teclado: Ctrl+S o Cmd+S para guardar cambios
+    useEffect(() => {
+        const handleKeyDown = (e) => {
+            if ((e.ctrlKey || e.metaKey) && (e.key === "s" || e.key === "S")) {
+                e.preventDefault();
+                guardarCurriculum();
+            }
+        };
+        window.addEventListener("keydown", handleKeyDown);
+        return () => window.removeEventListener("keydown", handleKeyDown);
+    }, [cvActual, isSaving]);
+
+    // Actualizador central de memoria local (sin auto-guardado en tiempo real)
+    const actualizarCvActual = (actualizador) => {
+        setCurriculums(prev => {
+            const lista = Array.isArray(prev) ? prev : [];
+            const index = lista.findIndex(c => String(c?.id) === String(selectedCvId));
+            if (index === -1) {
+                const cvViejo = cvActual || defaultCv;
+                const cvNuevo = typeof actualizador === "function" ? actualizador(cvViejo) : { ...cvViejo, ...actualizador };
+                return [cvNuevo, ...lista];
+            }
+            const cvViejo = lista[index];
+            const cvNuevo = typeof actualizador === "function" ? actualizador(cvViejo) : { ...cvViejo, ...actualizador };
+            const next = [...lista];
+            next[index] = cvNuevo;
+            return next;
+        });
+        setHasUnsavedChanges(true);
+        setSaveSuccess(false);
+    };
+
+    // --- Subida de CV con IA y guardado automático en MongoDB ---
+    const handleFileUpload = async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+
+        setIsUploading(true);
+        setUploadStatus("Procesando...");
+
+        const formData = new FormData();
+        formData.append("file", file);
+
+        try {
+            const isBrowser = typeof window !== "undefined";
+            const hostname = isBrowser ? window.location.hostname : "127.0.0.1";
+            const endpoints = [
+                "/api/upload_cv",
+                `http://127.0.0.1:8000/api/upload_cv`,
+                `http://${hostname}:8000/api/upload_cv`
+            ];
+
+            let result = null;
+            for (const ep of endpoints) {
+                try {
+                    const res = await fetch(ep, {
+                        method: "POST",
+                        body: formData
+                    });
+                    if (res.ok) {
+                        result = await res.json();
+                        break;
+                    }
+                } catch (err) {
+                    console.warn(`Error conectando a ${ep}:`, err);
+                }
+            }
+
+            if (result && result.cv) {
+                const cvData = result.cv;
+                setCurriculums(prev => {
+                    const lista = Array.isArray(prev) ? prev : [];
+                    const filtrados = lista.filter(c => !(c.id === defaultCv.id && !c.datos?.nombreCompleto && !c.datos?.resumen));
+                    return [cvData, ...filtrados];
+                });
+                setSelectedCvId(cvData.id);
+            } else {
+                throw new Error("No se pudo estructurar el CV.");
+            }
+        } catch (error) {
+            console.error("Error al procesar CV:", error);
+            alert("No se pudo procesar el archivo. Verifica que el backend esté activo.");
+        } finally {
+            setIsUploading(false);
+            setUploadStatus("");
+            if (fileInputRef.current) {
+                fileInputRef.current.value = "";
+            }
+        }
+    };
+
+    // --- Handlers de edición de datos ---
+    const actualizarDato = (campo, valor) => {
+        actualizarCvActual(cv => ({
+            ...cv,
+            datos: { ...cv.datos, [campo]: valor }
+        }));
+    };
+
+    const actualizarNombreCv = (valor) => {
+        actualizarCvActual(cv => ({
+            ...cv,
+            nombre: valor
+        }));
+    };
+
+    const agregarHabilidad = () => {
+        const skill = nuevaHabilidad.trim();
+        if (!skill || datos.habilidades?.includes(skill)) return;
+        actualizarDato("habilidades", [...(datos.habilidades || []), skill]);
+        setNuevaHabilidad("");
+    };
+
+    const quitarHabilidad = (idx) => {
+        actualizarDato("habilidades", (datos.habilidades || []).filter((_, i) => i !== idx));
+    };
+
+    const agregarExperiencia = () => {
+        actualizarDato("experiencia", [...(datos.experiencia || []), { puesto: "", empresa: "", periodo: "", descripcion: "" }]);
+    };
+
+    const actualizarExperiencia = (idx, campo, valor) => {
+        const nueva = [...(datos.experiencia || [])];
+        nueva[idx] = { ...nueva[idx], [campo]: valor };
+        actualizarDato("experiencia", nueva);
+    };
+
+    const eliminarExperiencia = (idx) => {
+        actualizarDato("experiencia", (datos.experiencia || []).filter((_, i) => i !== idx));
+    };
+
+    const agregarEducacion = () => {
+        actualizarDato("educacion", [...(datos.educacion || []), { titulo: "", institucion: "", periodo: "" }]);
+    };
+
+    const actualizarEducacion = (idx, campo, valor) => {
+        const nueva = [...(datos.educacion || [])];
+        nueva[idx] = { ...nueva[idx], [campo]: valor };
+        actualizarDato("educacion", nueva);
+    };
+
+    const eliminarEducacion = (idx) => {
+        actualizarDato("educacion", (datos.educacion || []).filter((_, i) => i !== idx));
+    };
+
+    const actualizarEnlace = (campo, valor) => {
+        actualizarDato("enlaces", {
+            ...(datos.enlaces || { linkedin: "", github: "", portafolio: "" }),
+            [campo]: valor
+        });
+    };
+
+    const agregarIdioma = () => {
+        actualizarDato("idiomas", [...(datos.idiomas || []), { idioma: "", nivel: "" }]);
+    };
+
+    const actualizarIdioma = (idx, campo, valor) => {
+        const nueva = [...(datos.idiomas || [])];
+        nueva[idx] = { ...nueva[idx], [campo]: valor };
+        actualizarDato("idiomas", nueva);
+    };
+
+    const eliminarIdioma = (idx) => {
+        actualizarDato("idiomas", (datos.idiomas || []).filter((_, i) => i !== idx));
+    };
+
+    const agregarCertificacion = () => {
+        actualizarDato("certificaciones", [...(datos.certificaciones || []), { titulo: "", institucion: "", periodo: "" }]);
+    };
+
+    const actualizarCertificacion = (idx, campo, valor) => {
+        const nueva = [...(datos.certificaciones || [])];
+        nueva[idx] = { ...nueva[idx], [campo]: valor };
+        actualizarDato("certificaciones", nueva);
+    };
+
+    const eliminarCertificacion = (idx) => {
+        actualizarDato("certificaciones", (datos.certificaciones || []).filter((_, i) => i !== idx));
+    };
+
+    const agregarProyecto = () => {
+        actualizarDato("proyectos", [...(datos.proyectos || []), { nombre: "", rol: "", periodo: "", descripcion: "" }]);
+    };
+
+    const actualizarProyecto = (idx, campo, valor) => {
+        const nueva = [...(datos.proyectos || [])];
+        nueva[idx] = { ...nueva[idx], [campo]: valor };
+        actualizarDato("proyectos", nueva);
+    };
+
+    const eliminarProyecto = (idx) => {
+        actualizarDato("proyectos", (datos.proyectos || []).filter((_, i) => i !== idx));
+    };
+
+    const crearNuevoCv = async () => {
+        const nuevo = generarCvVacio();
+        setCurriculums(prev => [nuevo, ...(Array.isArray(prev) ? prev : [])]);
+        setSelectedCvId(nuevo.id);
+
+        const res = await apiFetch("/api/curriculums", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(nuevo)
+        });
+        if (res && res.curriculum) {
+            setCurriculums(prev => (Array.isArray(prev) ? prev : []).map(c => c.id === nuevo.id ? res.curriculum : c));
+            setSelectedCvId(res.curriculum.id);
+        }
+    };
+
+    const duplicarCv = async () => {
+        const copia = {
+            ...cvActual,
+            id: Date.now(),
+            nombre: (cvActual?.nombre || "Curriculum") + " (copia)",
+            principal: false,
+            datos: JSON.parse(JSON.stringify(cvActual?.datos || {}))
+        };
+        setCurriculums(prev => [...(Array.isArray(prev) ? prev : []), copia]);
+        setSelectedCvId(copia.id);
+
+        const res = await apiFetch("/api/curriculums", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(copia)
+        });
+        if (res && res.curriculum) {
+            setCurriculums(prev => (Array.isArray(prev) ? prev : []).map(c => c.id === copia.id ? res.curriculum : c));
+            setSelectedCvId(res.curriculum.id);
+        }
+    };
+
+    const eliminarCv = async () => {
+        const lista = Array.isArray(curriculums) ? curriculums : [];
+        if (lista.length <= 1) return;
+        const idAEliminar = selectedCvId;
+        const restantes = lista.filter(cv => String(cv?.id) !== String(idAEliminar));
+        setCurriculums(restantes);
+        setSelectedCvId(restantes[0]?.id);
+
+        await apiFetch(`/api/curriculums/${idAEliminar}`, {
+            method: "DELETE"
+        });
+    };
+
+    const marcarPrincipal = async () => {
+        setCurriculums(prev => (Array.isArray(prev) ? prev : []).map(cv => ({
+            ...cv, principal: String(cv?.id) === String(selectedCvId)
+        })));
+
+        await apiFetch(`/api/curriculums/${selectedCvId}/principal`, {
+            method: "PUT"
+        });
+    };
+
+    const exportarCv = () => {
+        const isCrono = formato === "cronologico";
+        const isFuncional = formato === "funcional";
+        const docSelector = isCrono
+            ? ".preview-document.cronologico-doc"
+            : isFuncional
+                ? ".preview-document.funcional-doc"
+                : ".preview-document.harvard-doc";
+        const docPreview = document.querySelector(docSelector);
+        const nombreCandidato = cvActual?.datos?.nombreCompleto || cvActual?.nombre || "Curriculum";
+        const docTitle = isCrono
+            ? `CV - ${nombreCandidato} (Cronológico Inverso)`
+            : isFuncional
+                ? `CV - ${nombreCandidato} (Formato Funcional)`
+                : `CV - ${nombreCandidato} (Formato Harvard)`;
+
+        if (!docPreview) {
+            const prevTitle = document.title;
+            document.title = docTitle;
+            window.print();
+            setTimeout(() => { document.title = prevTitle; }, 1500);
+            return;
+        }
+
+        try {
+            // Usar iframe aislado para exportar únicamente el documento sin interferencia de la interfaz
+            const iframe = document.createElement("iframe");
+            iframe.style.position = "fixed";
+            iframe.style.right = "0";
+            iframe.style.bottom = "0";
+            iframe.style.width = "0";
+            iframe.style.height = "0";
+            iframe.style.border = "0";
+            iframe.style.visibility = "hidden";
+            document.body.appendChild(iframe);
+
+            const iframeDoc = iframe.contentWindow.document;
+            iframeDoc.open();
+
+            const cssContent = isCrono ? `
+@page {
+    size: letter portrait;
+    margin: 12mm 15mm;
+}
+*, *::before, *::after {
+    box-sizing: border-box;
+}
+html, body {
+    margin: 0;
+    padding: 0;
+    background: #ffffff;
+    color: #0f172a;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+}
+.cronologico-doc {
+    width: 100%;
+    max-width: 100%;
+    margin: 0 auto;
+    padding: 0;
+}
+.crono-header {
+    border-bottom: 1.5pt solid #cbd5e1;
+    padding-bottom: 6pt;
+    margin-bottom: 6pt;
+}
+.crono-name {
+    font-size: 19pt;
+    font-weight: 800;
+    letter-spacing: -0.3pt;
+    color: #0f172a;
+    margin: 0 0 2pt 0;
+    line-height: 1.15;
+}
+.crono-subheading {
+    font-size: 11pt;
+    font-weight: 600;
+    color: #2563eb;
+    margin: 0 0 3pt 0;
+}
+.crono-contact {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8pt;
+    font-size: 9pt;
+    color: #475569;
+    margin-top: 3pt;
+}
+.crono-contact-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 3pt;
+    color: #475569;
+}
+.crono-section {
+    margin-top: 6pt;
+    page-break-inside: auto;
+    break-inside: auto;
+}
+.crono-section-header {
+    display: flex;
+    align-items: center;
+    gap: 5pt;
+    border-bottom: 1pt solid #cbd5e1;
+    padding-bottom: 2pt;
+    margin-bottom: 4pt;
+}
+.crono-section-bar {
+    width: 3pt;
+    height: 11pt;
+    background-color: #2563eb;
+    border-radius: 1pt;
+    display: inline-block;
+}
+.crono-section-title {
+    font-size: 10.5pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5pt;
+    color: #0f172a;
+    margin: 0;
+}
+.crono-summary {
+    font-size: 9.5pt;
+    line-height: 1.35;
+    color: #334155;
+    margin: 0;
+    text-align: justify;
+}
+.crono-timeline {
+    padding-left: 10pt;
+    border-left: 1.5pt solid #cbd5e1;
+    margin-left: 3pt;
+    display: flex;
+    flex-direction: column;
+    gap: 6pt;
+}
+.crono-entry {
+    page-break-inside: avoid;
+    break-inside: avoid;
+    position: relative;
+    margin-bottom: 4pt;
+}
+.crono-entry::before {
+    content: "";
+    position: absolute;
+    left: -14.5pt;
+    top: 3pt;
+    width: 6pt;
+    height: 6pt;
+    border-radius: 50%;
+    background-color: #2563eb;
+    border: 1pt solid #ffffff;
+}
+.crono-entry-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 6pt;
+}
+.crono-entry-titles {
+    display: flex;
+    flex-direction: column;
+    gap: 1pt;
+}
+.crono-entry-role {
+    font-size: 9.5pt;
+    font-weight: 700;
+    color: #0f172a;
+}
+.crono-entry-company {
+    font-size: 9pt;
+    font-weight: 600;
+    color: #475569;
+}
+.crono-date-badge {
+    padding: 1.5pt 5pt;
+    border-radius: 3pt;
+    background-color: #f1f5f9;
+    border: 0.5pt solid #cbd5e1;
+    font-size: 8.5pt;
+    font-weight: 600;
+    color: #1e293b;
+    white-space: nowrap;
+}
+.crono-bullets {
+    margin: 2pt 0 0 0;
+    padding-left: 12pt;
+    list-style-type: disc;
+}
+.crono-bullets li {
+    font-size: 9pt;
+    line-height: 1.32;
+    color: #334155;
+    margin-bottom: 1.5pt;
+    text-align: justify;
+}
+.crono-skills-container {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4pt;
+    margin-top: 2pt;
+}
+.crono-skill-pill {
+    padding: 1.5pt 6pt;
+    border: 0.5pt solid #cbd5e1;
+    background-color: #f8fafc;
+    border-radius: 10pt;
+    font-size: 8.5pt;
+    font-weight: 500;
+    color: #1e293b;
+}
+` : isFuncional ? `
+@page {
+    size: letter portrait;
+    margin: 12mm 15mm;
+}
+*, *::before, *::after {
+    box-sizing: border-box;
+}
+html, body {
+    margin: 0;
+    padding: 0;
+    background: #ffffff;
+    color: #0f172a;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+}
+.funcional-doc {
+    width: 100%;
+    max-width: 100%;
+    margin: 0 auto;
+    padding: 0;
+}
+.funcional-header {
+    border-bottom: 2pt solid #0284c7;
+    padding-bottom: 5pt;
+    margin-bottom: 5pt;
+}
+.funcional-name {
+    font-size: 19pt;
+    font-weight: 800;
+    letter-spacing: -0.3pt;
+    color: #0f172a;
+    margin: 0 0 2pt 0;
+    line-height: 1.15;
+}
+.funcional-subheading {
+    font-size: 11pt;
+    font-weight: 600;
+    color: #0284c7;
+    margin: 0 0 3pt 0;
+}
+.funcional-contact-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8pt;
+    font-size: 9pt;
+    color: #475569;
+    margin-top: 2pt;
+}
+.funcional-contact-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 3pt;
+}
+.funcional-section {
+    margin-top: 6pt;
+    page-break-inside: auto;
+    break-inside: auto;
+}
+.funcional-section-header {
+    border-bottom: 1pt solid #cbd5e1;
+    padding-bottom: 2pt;
+    margin-bottom: 4pt;
+}
+.funcional-section-title {
+    font-size: 10.5pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5pt;
+    color: #0f172a;
+    border-left: 2.5pt solid #0284c7;
+    padding-left: 4pt;
+    margin: 0;
+}
+.funcional-summary {
+    font-size: 9.5pt;
+    line-height: 1.35;
+    color: #334155;
+    margin: 0;
+    text-align: justify;
+}
+.funcional-skills-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4pt;
+    margin-top: 2pt;
+}
+.funcional-skill-card {
+    display: inline-flex;
+    align-items: center;
+    gap: 3pt;
+    padding: 2pt 6pt;
+    background-color: #f0f9ff;
+    border: 0.5pt solid #bae6fd;
+    border-radius: 3pt;
+    font-size: 8.5pt;
+    font-weight: 600;
+    color: #0369a1;
+}
+.funcional-skill-bullet {
+    color: #0284c7;
+    font-size: 6pt;
+}
+.funcional-experience-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5pt;
+}
+.funcional-entry {
+    page-break-inside: avoid;
+    break-inside: avoid;
+    margin-bottom: 4pt;
+}
+.funcional-entry-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 6pt;
+}
+.funcional-entry-title-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 1pt;
+}
+.funcional-entry-role {
+    font-size: 9.5pt;
+    font-weight: 700;
+    color: #0f172a;
+}
+.funcional-entry-company {
+    font-size: 9pt;
+    font-weight: 600;
+    color: #475569;
+}
+.funcional-date {
+    padding: 1.5pt 5pt;
+    border-radius: 3pt;
+    background-color: #f8fafc;
+    border: 0.5pt solid #cbd5e1;
+    font-size: 8.5pt;
+    font-weight: 600;
+    color: #334155;
+    white-space: nowrap;
+}
+.funcional-bullets {
+    margin: 2pt 0 0 0;
+    padding-left: 12pt;
+    list-style-type: disc;
+}
+.funcional-bullets li {
+    font-size: 9pt;
+    line-height: 1.32;
+    color: #334155;
+    margin-bottom: 1.5pt;
+    text-align: justify;
+}
+.funcional-edu-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 4pt;
+}
+.funcional-edu-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    font-size: 9pt;
+}
+.funcional-edu-degree {
+    font-weight: 700;
+    color: #0f172a;
+}
+.funcional-edu-school {
+    color: #475569;
+    font-size: 8.5pt;
+    margin-left: 4pt;
+}
+.funcional-edu-date {
+    font-style: italic;
+    color: #64748b;
+    font-size: 8.5pt;
+}
+` : `
+@page {
+    size: letter portrait;
+    margin: 12mm 15mm;
+}
+*, *::before, *::after {
+    box-sizing: border-box;
+}
+html, body {
+    margin: 0;
+    padding: 0;
+    background: #ffffff;
+    color: #000000;
+    font-family: "Times New Roman", Times, "Georgia", Garamond, serif;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+}
+.harvard-doc {
+    width: 100%;
+    max-width: 100%;
+    margin: 0 auto;
+    padding: 0;
+    font-family: "Times New Roman", Times, "Georgia", Garamond, serif;
+}
+.harvard-header {
+    text-align: center;
+    margin-bottom: 6pt;
+}
+.harvard-name {
+    font-family: "Times New Roman", Times, "Georgia", Garamond, serif;
+    font-size: 19pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.6pt;
+    color: #000000;
+    margin: 0 0 3pt 0;
+    line-height: 1.15;
+}
+.harvard-subheading {
+    font-size: 11pt;
+    font-style: italic;
+    color: #222222;
+    margin-bottom: 3pt;
+    line-height: 1.25;
+}
+.harvard-contact {
+    font-size: 9.5pt;
+    color: #000000;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4pt;
+    line-height: 1.3;
+    margin: 0;
+}
+.harvard-sep {
+    font-weight: bold;
+    color: #000000;
+    margin: 0 2pt;
+}
+.harvard-section {
+    margin-top: 7pt;
+    page-break-inside: auto;
+    break-inside: auto;
+}
+.harvard-section-title {
+    font-family: "Times New Roman", Times, "Georgia", Garamond, serif;
+    font-size: 11pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.6pt;
+    color: #000000;
+    border-bottom: 1pt solid #000000;
+    padding-bottom: 1.5pt;
+    margin: 0 0 3.5pt 0;
+}
+.harvard-summary {
+    font-size: 9.5pt;
+    line-height: 1.35;
+    color: #000000;
+    margin: 2pt 0 0 0;
+    text-align: justify;
+}
+.harvard-entry {
+    margin-bottom: 5pt;
+    page-break-inside: avoid;
+    break-inside: avoid;
+}
+.harvard-entry:last-child {
+    margin-bottom: 0;
+}
+.harvard-entry-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    font-size: 9.5pt;
+    line-height: 1.3;
+    width: 100%;
+}
+.harvard-org {
+    font-weight: 700;
+    color: #000000;
+}
+.harvard-loc {
+    font-weight: 700;
+    color: #000000;
+    text-align: right;
+    white-space: nowrap;
+}
+.harvard-sub {
+    font-style: italic;
+    color: #000000;
+}
+.harvard-date {
+    font-style: italic;
+    color: #000000;
+    text-align: right;
+    white-space: nowrap;
+}
+.harvard-bullets {
+    margin: 2pt 0 0 0;
+    padding-left: 14pt;
+    list-style-type: disc;
+}
+.harvard-bullets li {
+    font-size: 9.5pt;
+    line-height: 1.32;
+    color: #000000;
+    margin-bottom: 1.8pt;
+    text-align: justify;
+}
+.harvard-skills-block {
+    margin-top: 2.5pt;
+}
+.harvard-skill-line {
+    font-size: 9.5pt;
+    line-height: 1.32;
+    color: #000000;
+    margin: 0;
+}
+.harvard-bold {
+    font-weight: 700;
+    color: #000000;
+}
+`;
+
+            iframeDoc.write(`<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>${docTitle}</title>
+<style>
+${cssContent}
+</style>
+</head>
+<body>
+<div class="${isCrono ? "cronologico-doc" : isFuncional ? "funcional-doc" : "harvard-doc"}">
+${docPreview.innerHTML}
+</div>
+</body>
+</html>`);
+            iframeDoc.close();
+
+            setTimeout(() => {
+                iframe.contentWindow.focus();
+                iframe.contentWindow.print();
+                setTimeout(() => {
+                    if (iframe.parentNode) {
+                        iframe.parentNode.removeChild(iframe);
+                    }
+                }, 1500);
+            }, 250);
+        } catch (err) {
+            console.error("Error al exportar con iframe, usando fallback:", err);
+            const prevTitle = document.title;
+            document.title = docTitle;
+            window.print();
+            setTimeout(() => { document.title = prevTitle; }, 1500);
+        }
+    };
+
+    return (
+        <div id="Curriculum_screen">
+            {/* ═══ ESTANTE SUPERIOR DE CVs ═══ */}
+            <div id="Content_Nav_Curriculum_Screen">
+                <div className="div_option_curriculum">
+                    {/* Botón crear nuevo */}
+                    <div className="item_curriculum item_curriculum_new" onClick={crearNuevoCv} title="Crear nuevo CV en blanco">
+                        <FiPlus size={28} />
+                    </div>
+
+                    {/* Botón subir CV existente con IA (qwen3.5:2b) */}
+                    <div
+                        className={`item_curriculum item_curriculum_upload ${isUploading ? "uploading" : ""}`}
+                        onClick={() => !isUploading && fileInputRef.current?.click()}
+                        title="Subir CV existente (PDF, Word, TXT) - Extraer con qwen3.5:2b"
+                    >
+                        {isUploading ? (
+                            <div className="upload-spinner-wrap">
+                                <CgSpinner size={22} className="upload-spinner" />
+                                <span className="upload-loading-text">{uploadStatus || "IA procesando..."}</span>
+                            </div>
+                        ) : (
+                            <div className="item_curriculum_upload_content">
+                                <FiUploadCloud size={22} />
+                                <span className="upload-btn-text">Subir CV</span>
+                            </div>
+                        )}
+                    </div>
+                    <input
+                        type="file"
+                        ref={fileInputRef}
+                        style={{ display: "none" }}
+                        accept=".pdf,.doc,.docx,.txt,.json"
+                        onChange={handleFileUpload}
+                    />
+
+                    {(Array.isArray(curriculums) ? curriculums : []).map((cv) => (
+                        <div
+                            key={cv.id}
+                            className={`item_curriculum ${selectedCvId === cv.id ? "selected" : ""}`}
+                            onClick={() => setSelectedCvId(cv.id)}
+                            title={`Seleccionar ${cv.nombre}`}
+                        >
+                            {/*<div className="item_curriculum_icon">
+                                <IoDocumentTextOutline size={26} />
+                            </div>*/}
+                            <div className="item_curriculum_info">
+                                <div className="item_curriculum_header_row">
+                                    <span className="item_curriculum_title">{cv.nombre}</span>
+                                </div>
+                                <span className="item_curriculum_sub">{cv.profesion}</span>
+                                <div className="item_curriculum_header_row">
+                                    <span className="item_curriculum_date">{cv.fecha}</span>
+                                    {cv.principal && (
+                                        <span className="item_curriculum_tag">Principal</span>
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            </div>
+
+            {/* ═══ CUERPO: EDITOR + PREVIEW ═══ */}
+            <div id="Content_Curriculum_Screen">
+
+                {/* ──── PANEL IZQUIERDO: EDITOR ──── */}
+                <div id="Content_Left">
+                    {/* Toolbar */}
+                    <div className="editor-toolbar">
+                        <div className="editor-toolbar-header-group">
+                            <span className="editor-toolbar-title">Editor de CV</span>
+                            {hasUnsavedChanges ? (
+                                <span className="badge-changes unsaved">
+                                    <span className="dot-status unsaved"></span>
+                                    <span>Sin guardar</span>
+                                </span>
+                            ) : isSaving ? (
+                                <span className="badge-changes saving">
+                                    <span className="dot-status saving"></span>
+                                    <span>Guardando...</span>
+                                </span>
+                            ) : (
+                                <span className="badge-changes saved">
+                                    <span className="dot-status saved"></span>
+                                    <span>Guardado</span>
+                                </span>
+                            )}
+                        </div>
+                        <div className="editor-toolbar-actions">
+                            <button
+                                type="button"
+                                className={`btn-beautify-cv ${isBeautifying ? "beautifying" : ""}`}
+                                onClick={embellecerConIA}
+                                disabled={isBeautifying || isSaving}
+                                title="Reestructurar y mejorar el texto del currículum con IA local (sin inventar datos)"
+                            >
+                                {isBeautifying ? (
+                                    <>
+                                        <CgSpinner className="upload-spinner" size={14} />
+                                        <span>Mejorando...</span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <IoSparklesOutline size={14} />
+                                        <span>Embellecer con IA</span>
+                                    </>
+                                )}
+                            </button>
+                            <button
+                                type="button"
+                                className={`btn-save-cv ${hasUnsavedChanges ? "btn-save-cv-dirty" : saveSuccess ? "btn-save-cv-success" : "btn-save-cv-clean"}`}
+                                onClick={guardarCurriculum}
+                                disabled={isSaving || isBeautifying}
+                                title={hasUnsavedChanges ? "Guardar cambios en MongoDB (Ctrl+S)" : "Currículum sincronizado con MongoDB"}
+                            >
+                                {isSaving ? (
+                                    <>
+                                        <CgSpinner className="upload-spinner" size={14} />
+                                        <span>Guardando...</span>
+                                    </>
+                                ) : saveSuccess ? (
+                                    <>
+                                        <FiCheck size={14} />
+                                        <span>¡Guardado!</span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <FiSave size={14} />
+                                        <span>Guardar CV</span>
+                                    </>
+                                )}
+                            </button>
+                            <button
+                                type="button"
+                                className={`btn-tool ${cvActual?.principal ? "btn-tool-active" : ""}`}
+                                onClick={marcarPrincipal}
+                                title={cvActual?.principal ? "CV Principal" : "Marcar como principal"}
+                            >
+                                {cvActual?.principal ? <IoStar size={16} color="#eab308" /> : <IoStarOutline size={16} />}
+                            </button>
+                            <button type="button" className="btn-tool" onClick={duplicarCv} title="Duplicar CV">
+                                <FiCopy size={15} />
+                            </button>
+                            <button
+                                type="button"
+                                className="btn-tool btn-tool-danger"
+                                onClick={eliminarCv}
+                                title="Eliminar CV"
+                                disabled={(Array.isArray(curriculums) ? curriculums : []).length <= 1}
+                            >
+                                <FiTrash2 size={15} />
+                            </button>
+                        </div>
+                    </div>
+
+                    {mostrarBannerBeautify && (
+                        <div className={`beautify-status-bar ${beautifyError ? "beautify-status-error" : "beautify-status-ok"}`}>
+                            {beautifyError ? (
+                                <>
+                                    <span className="beautify-status-text">{beautifyError}</span>
+                                    <button type="button" className="beautify-status-action" onClick={() => setBeautifyError("")} title="Cerrar aviso">
+                                        <FiX size={13} />
+                                    </button>
+                                </>
+                            ) : (
+                                <>
+                                    <span className="beautify-status-text">
+                                        Texto mejorado con IA local sin datos inventados
+                                        {beautifyInfo?.camposExtra?.length > 0 ? ` • Campos extra: ${beautifyInfo.camposExtra.join(", ")}` : ""}
+                                    </span>
+                                    <button type="button" className="beautify-status-action" onClick={deshacerEmbellecimiento} title="Revertir cambios de la IA">
+                                        <FiRotateCcw size={12} />
+                                        <span>Deshacer</span>
+                                    </button>
+                                </>
+                            )}
+                        </div>
+                    )}
+
+                    {/* Scroll del formulario */}
+                    <div className="editor-scroll">
+                        {/* Nombre del CV */}
+                        <div className="form-section">
+                            <label className="form-section-title">
+                                <IoDocumentTextOutline size={14} /> Nombre del CV
+                            </label>
+                            <input
+                                className="form-input"
+                                type="text"
+                                value={cvActual?.nombre || ""}
+                                onChange={(e) => actualizarNombreCv(e.target.value)}
+                                placeholder="Ej: CV para Tech"
+                            />
+                        </div>
+
+                        {/* Datos Personales */}
+                        <div className="form-section">
+                            <label className="form-section-title">
+                                <IoPersonOutline size={14} /> Datos Personales
+                            </label>
+                            <div className="form-row">
+                                <input className="form-input" type="text" placeholder="Nombre completo"
+                                    value={datos.nombreCompleto || ""} onChange={(e) => actualizarDato("nombreCompleto", e.target.value)} />
+                                <input className="form-input" type="text" placeholder="Profesión / Título"
+                                    value={datos.profesionTitulo || ""} onChange={(e) => actualizarDato("profesionTitulo", e.target.value)} />
+                            </div>
+                            <div className="form-row">
+                                <div className="form-input-icon-wrap">
+                                    <IoMailOutline size={14} className="form-input-icon" />
+                                    <input className="form-input form-input-with-icon" type="email" placeholder="Email"
+                                        value={datos.email || ""} onChange={(e) => actualizarDato("email", e.target.value)} />
+                                </div>
+                                <div className="form-input-icon-wrap">
+                                    <IoCallOutline size={14} className="form-input-icon" />
+                                    <input className="form-input form-input-with-icon" type="tel" placeholder="Teléfono"
+                                        value={datos.telefono || ""} onChange={(e) => actualizarDato("telefono", e.target.value)} />
+                                </div>
+                            </div>
+                            <div className="form-input-icon-wrap">
+                                <IoLocationOutline size={14} className="form-input-icon" />
+                                <input className="form-input form-input-with-icon" type="text" placeholder="Ubicación"
+                                    value={datos.ubicacion || ""} onChange={(e) => actualizarDato("ubicacion", e.target.value)} />
+                            </div>
+                        </div>
+
+                        {/* Resumen Profesional */}
+                        <div className="form-section">
+                            <label className="form-section-title">
+                                <IoSparklesOutline size={14} /> Resumen Profesional
+                            </label>
+                            <textarea className="form-textarea" rows={3} placeholder="Breve descripción de tu perfil profesional..."
+                                value={datos.resumen || ""} onChange={(e) => actualizarDato("resumen", e.target.value)} />
+                        </div>
+
+                        {/* Habilidades */}
+                        <div className="form-section">
+                            <label className="form-section-title">
+                                <IoStarOutline size={14} /> Habilidades
+                            </label>
+                            <div className="chips-container">
+                                {(datos.habilidades || []).map((skill, idx) => (
+                                    <span className="chip" key={idx}>
+                                        {skill}
+                                        <FiX size={12} className="chip-remove" onClick={() => quitarHabilidad(idx)} />
+                                    </span>
+                                ))}
+                            </div>
+                            <div className="form-row">
+                                <input className="form-input" type="text" placeholder="Agregar habilidad..."
+                                    value={nuevaHabilidad} onChange={(e) => setNuevaHabilidad(e.target.value)}
+                                    onKeyDown={(e) => e.key === "Enter" && agregarHabilidad()} />
+                                <button type="button" className="btn-add-small" onClick={agregarHabilidad} title="Agregar habilidad"><FiPlus size={14} /></button>
+                            </div>
+                        </div>
+
+                        {/* Experiencia Laboral */}
+                        <div className="form-section">
+                            <label className="form-section-title">
+                                <IoBriefcaseOutline size={14} /> Experiencia Laboral
+                            </label>
+                            {(datos.experiencia || []).map((exp, idx) => (
+                                <div className="form-subsection" key={idx}>
+                                    <div className="form-subsection-header">
+                                        <span className="form-subsection-number">{idx + 1}</span>
+                                        <button type="button" className="btn-remove-mini" onClick={() => eliminarExperiencia(idx)} title="Eliminar experiencia">
+                                            <FiTrash2 size={12} />
+                                        </button>
+                                    </div>
+                                    <input className="form-input" placeholder="Puesto" value={exp.puesto}
+                                        onChange={(e) => actualizarExperiencia(idx, "puesto", e.target.value)} />
+                                    <div className="form-row">
+                                        <input className="form-input" placeholder="Empresa" value={exp.empresa}
+                                            onChange={(e) => actualizarExperiencia(idx, "empresa", e.target.value)} />
+                                        <input className="form-input form-input-sm" placeholder="Período" value={exp.periodo}
+                                            onChange={(e) => actualizarExperiencia(idx, "periodo", e.target.value)} />
+                                    </div>
+                                    <textarea className="form-textarea" rows={3} placeholder="• Acción realizada y logro cuantificado...\n• Proyecto implementado..."
+                                        value={exp.descripcion} onChange={(e) => actualizarExperiencia(idx, "descripcion", e.target.value)} />
+                                </div>
+                            ))}
+                            <button type="button" className="btn-add-section" onClick={agregarExperiencia}>
+                                <FiPlus size={14} /> Agregar experiencia
+                            </button>
+                        </div>
+
+                        {/* Educación */}
+                        <div className="form-section">
+                            <label className="form-section-title">
+                                <IoSchoolOutline size={14} /> Educación
+                            </label>
+                            {(datos.educacion || []).map((edu, idx) => (
+                                <div className="form-subsection" key={idx}>
+                                    <div className="form-subsection-header">
+                                        <span className="form-subsection-number">{idx + 1}</span>
+                                        <button type="button" className="btn-remove-mini" onClick={() => eliminarEducacion(idx)} title="Eliminar educación">
+                                            <FiTrash2 size={12} />
+                                        </button>
+                                    </div>
+                                    <input className="form-input" placeholder="Título / Grado / Certificación" value={edu.titulo}
+                                        onChange={(e) => actualizarEducacion(idx, "titulo", e.target.value)} />
+                                    <div className="form-row">
+                                        <input className="form-input" placeholder="Institución / Universidad" value={edu.institucion}
+                                            onChange={(e) => actualizarEducacion(idx, "institucion", e.target.value)} />
+                                        <input className="form-input form-input-sm" placeholder="Período" value={edu.periodo}
+                                            onChange={(e) => actualizarEducacion(idx, "periodo", e.target.value)} />
+                                    </div>
+                                </div>
+                            ))}
+                            <button type="button" className="btn-add-section" onClick={agregarEducacion}>
+                                <FiPlus size={14} /> Agregar educación
+                            </button>
+                        </div>
+
+                        {/* Certificaciones y Cursos */}
+                        {(tieneCertificaciones || showOptionalSections) && (
+                            <div className="form-section">
+                                <label className="form-section-title">
+                                    <IoRibbonOutline size={14} /> Certificaciones y Cursos
+                                </label>
+                                {(datos.certificaciones || []).map((cert, idx) => (
+                                    <div className="form-subsection" key={idx}>
+                                        <div className="form-subsection-header">
+                                            <span className="form-subsection-number">{idx + 1}</span>
+                                            <button type="button" className="btn-remove-mini" onClick={() => eliminarCertificacion(idx)} title="Eliminar certificación">
+                                                <FiTrash2 size={12} />
+                                            </button>
+                                        </div>
+                                        <input className="form-input" placeholder="Nombre de la certificación o curso" value={cert.titulo || ""}
+                                            onChange={(e) => actualizarCertificacion(idx, "titulo", e.target.value)} />
+                                        <div className="form-row">
+                                            <input className="form-input" placeholder="Entidad emisora" value={cert.institucion || ""}
+                                                onChange={(e) => actualizarCertificacion(idx, "institucion", e.target.value)} />
+                                            <input className="form-input form-input-sm" placeholder="Año / Fecha" value={cert.periodo || ""}
+                                                onChange={(e) => actualizarCertificacion(idx, "periodo", e.target.value)} />
+                                        </div>
+                                    </div>
+                                ))}
+                                <button type="button" className="btn-add-section" onClick={agregarCertificacion}>
+                                    <FiPlus size={14} /> Agregar certificación
+                                </button>
+                            </div>
+                        )}
+
+                        {/* Proyectos Destacados */}
+                        {(tieneProyectos || showOptionalSections) && (
+                            <div className="form-section">
+                                <label className="form-section-title">
+                                    <IoCodeSlashOutline size={14} /> Proyectos Destacados
+                                </label>
+                                {(datos.proyectos || []).map((proj, idx) => (
+                                    <div className="form-subsection" key={idx}>
+                                        <div className="form-subsection-header">
+                                            <span className="form-subsection-number">{idx + 1}</span>
+                                            <button type="button" className="btn-remove-mini" onClick={() => eliminarProyecto(idx)} title="Eliminar proyecto">
+                                                <FiTrash2 size={12} />
+                                            </button>
+                                        </div>
+                                        <input className="form-input" placeholder="Nombre del proyecto" value={proj.nombre || ""}
+                                            onChange={(e) => actualizarProyecto(idx, "nombre", e.target.value)} />
+                                        <div className="form-row">
+                                            <input className="form-input" placeholder="Rol / Tecnologías" value={proj.rol || ""}
+                                                onChange={(e) => actualizarProyecto(idx, "rol", e.target.value)} />
+                                            <input className="form-input form-input-sm" placeholder="Período" value={proj.periodo || ""}
+                                                onChange={(e) => actualizarProyecto(idx, "periodo", e.target.value)} />
+                                        </div>
+                                        <textarea className="form-textarea" rows={3} placeholder="• Descripción y resultados reales del proyecto..."
+                                            value={proj.descripcion || ""} onChange={(e) => actualizarProyecto(idx, "descripcion", e.target.value)} />
+                                    </div>
+                                ))}
+                                <button type="button" className="btn-add-section" onClick={agregarProyecto}>
+                                    <FiPlus size={14} /> Agregar proyecto
+                                </button>
+                            </div>
+                        )}
+
+                        {/* Idiomas */}
+                        {(tieneIdiomas || showOptionalSections) && (
+                            <div className="form-section">
+                                <label className="form-section-title">
+                                    <IoLanguageOutline size={14} /> Idiomas
+                                </label>
+                                {(datos.idiomas || []).map((idi, idx) => (
+                                    <div className="form-row" key={idx}>
+                                        <input className="form-input" placeholder="Idioma (ej. Español, Inglés)" value={idi.idioma || ""}
+                                            onChange={(e) => actualizarIdioma(idx, "idioma", e.target.value)} />
+                                        <input className="form-input form-input-sm" placeholder="Nivel (opcional)" value={idi.nivel || ""}
+                                            onChange={(e) => actualizarIdioma(idx, "nivel", e.target.value)} />
+                                        <button type="button" className="btn-remove-mini" onClick={() => eliminarIdioma(idx)} title="Eliminar idioma">
+                                            <FiTrash2 size={12} />
+                                        </button>
+                                    </div>
+                                ))}
+                                <button type="button" className="btn-add-section" onClick={agregarIdioma}>
+                                    <FiPlus size={14} /> Agregar idioma
+                                </button>
+                            </div>
+                        )}
+
+                        {/* Enlaces Profesionales */}
+                        {(tieneEnlaces || showOptionalSections) && (
+                            <div className="form-section">
+                                <label className="form-section-title">
+                                    <IoLinkOutline size={14} /> Enlaces Profesionales
+                                </label>
+                                <input className="form-input" type="url" placeholder="LinkedIn (URL)"
+                                    value={enlaces.linkedin || ""} onChange={(e) => actualizarEnlace("linkedin", e.target.value)} />
+                                <div className="form-row">
+                                    <input className="form-input" type="url" placeholder="GitHub (URL)"
+                                        value={enlaces.github || ""} onChange={(e) => actualizarEnlace("github", e.target.value)} />
+                                    <input className="form-input" type="url" placeholder="Portafolio / Web"
+                                        value={enlaces.portafolio || ""} onChange={(e) => actualizarEnlace("portafolio", e.target.value)} />
+                                </div>
+                            </div>
+                        )}
+
+                        {(!tieneCertificaciones || !tieneProyectos || !tieneIdiomas || !tieneEnlaces) && (
+                            <button
+                                type="button"
+                                className="btn-toggle-optional-sections"
+                                onClick={() => setShowOptionalSections(prev => !prev)}
+                            >
+                                <FiPlus size={13} />
+                                <span>{showOptionalSections ? "Ocultar campos adicionales vacíos" : "Campos adicionales (Idiomas, Certificaciones, Proyectos, Enlaces)"}</span>
+                            </button>
+                        )}
+                    </div>
+                </div>
+
+                {/* ──── PANEL DERECHO: VISTA PREVIA (HARVARD / CRONOLÓGICO INVERSO) ──── */}
+                <div id="Content_Rigth">
+                    <div className="preview-toolbar">
+                        <div className="preview-toolbar-left">
+                            <span className="preview-toolbar-title">Formato:</span>
+                            <div className="format-toggle-group">
+                                <button
+                                    type="button"
+                                    className={`format-toggle-btn ${formato === "harvard" ? "active" : ""}`}
+                                    onClick={() => cambiarFormato("harvard")}
+                                    title="Formato Harvard: Clásico académico Ivy League (Times New Roman, centrado, formal)"
+                                >
+                                    <IoSchoolOutline size={14} />
+                                    <span>Harvard</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className={`format-toggle-btn ${formato === "cronologico" ? "active" : ""}`}
+                                    onClick={() => cambiarFormato("cronologico")}
+                                    title="Formato Cronológico Inverso: Moderno profesional ATS (Sans-serif, línea de tiempo, experiencia reciente primero)"
+                                >
+                                    <IoBriefcaseOutline size={14} />
+                                    <span>Cronológico Inverso</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className={`format-toggle-btn ${formato === "funcional" ? "active" : ""}`}
+                                    onClick={() => cambiarFormato("funcional")}
+                                    title="Formato Funcional: Centrado en competencias, habilidades y logros destacados"
+                                >
+                                    <IoSparklesOutline size={14} />
+                                    <span>Funcional</span>
+                                </button>
+                            </div>
+                        </div>
+                        <button type="button" className="btn-download" title="Descargar / Exportar a PDF" onClick={exportarCv}>
+                            <FiDownload size={15} /> Exportar PDF
+                        </button>
+                    </div>
+
+                    <div className="preview-scroll">
+                        {formato === "cronologico" ? (
+                            <div className="preview-document cronologico-doc">
+                                {/* Cabecera Moderna Cronológico Inverso */}
+                                <header className="crono-header">
+                                    <h1 className="crono-name">{datos.nombreCompleto || "NOMBRE COMPLETO"}</h1>
+                                    {datos.profesionTitulo && (
+                                        <div className="crono-subheading">{datos.profesionTitulo}</div>
+                                    )}
+                                    <div className="crono-contact">
+                                        {datos.email && (
+                                            <span className="crono-contact-item">
+                                                <IoMailOutline size={13} />
+                                                <span>{datos.email}</span>
+                                            </span>
+                                        )}
+                                        {datos.telefono && (
+                                            <span className="crono-contact-item">
+                                                <IoCallOutline size={13} />
+                                                <span>{datos.telefono}</span>
+                                            </span>
+                                        )}
+                                        {datos.ubicacion && (
+                                            <span className="crono-contact-item">
+                                                <IoLocationOutline size={13} />
+                                                <span>{datos.ubicacion}</span>
+                                            </span>
+                                        )}
+                                        {listaEnlaces.map((url, li) => (
+                                            <span className="crono-contact-item" key={li}>
+                                                <IoLinkOutline size={13} />
+                                                <span>{url}</span>
+                                            </span>
+                                        ))}
+                                    </div>
+                                </header>
+
+                                {/* Perfil / Resumen Profesional */}
+                                {datos.resumen && (
+                                    <section className="crono-section">
+                                        <div className="crono-section-header">
+                                            <span className="crono-section-bar"></span>
+                                            <h2 className="crono-section-title">Perfil Profesional</h2>
+                                        </div>
+                                        <p className="crono-summary">{datos.resumen}</p>
+                                    </section>
+                                )}
+
+                                {/* Experiencia Laboral — Primero en Cronológico Inverso */}
+                                {datos.experiencia?.length > 0 && datos.experiencia.some(e => e.puesto || e.empresa) && (
+                                    <section className="crono-section">
+                                        <div className="crono-section-header">
+                                            <span className="crono-section-bar"></span>
+                                            <h2 className="crono-section-title">Experiencia Laboral</h2>
+                                        </div>
+                                        <div className="crono-timeline">
+                                            {ordenarCronologicoInverso(datos.experiencia.filter(e => e.puesto || e.empresa)).map((exp, i) => {
+                                                const bullets = exp.descripcion
+                                                    ? exp.descripcion.split("\n").map(l => l.trim()).filter(Boolean)
+                                                    : [];
+                                                return (
+                                                    <div className="crono-entry" key={i}>
+                                                        <div className="crono-entry-header">
+                                                            <div className="crono-entry-titles">
+                                                                <span className="crono-entry-role">{exp.puesto || "Cargo"}</span>
+                                                                <span className="crono-entry-company">
+                                                                    {exp.empresa || "Empresa"}
+                                                                    {datos.ubicacion && <span> • {datos.ubicacion}</span>}
+                                                                </span>
+                                                            </div>
+                                                            {exp.periodo && (
+                                                                <span className="crono-date-badge">{exp.periodo}</span>
+                                                            )}
+                                                        </div>
+                                                        {bullets.length > 0 && (
+                                                            <ul className="crono-bullets">
+                                                                {bullets.map((b, bi) => (
+                                                                    <li key={bi}>{b.replace(/^[•\-\*]\s*/, "")}</li>
+                                                                ))}
+                                                            </ul>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </section>
+                                )}
+
+                                {/* Educación — Después de Experiencia en Cronológico Inverso */}
+                                {datos.educacion?.length > 0 && datos.educacion.some(e => e.titulo || e.institucion) && (
+                                    <section className="crono-section">
+                                        <div className="crono-section-header">
+                                            <span className="crono-section-bar"></span>
+                                            <h2 className="crono-section-title">Educación</h2>
+                                        </div>
+                                        <div className="crono-timeline">
+                                            {ordenarCronologicoInverso(datos.educacion.filter(e => e.titulo || e.institucion)).map((edu, i) => (
+                                                <div className="crono-entry" key={i}>
+                                                    <div className="crono-entry-header">
+                                                        <div className="crono-entry-titles">
+                                                            <span className="crono-entry-role">{edu.titulo || "Título / Grado"}</span>
+                                                            <span className="crono-entry-company">{edu.institucion || "Institución"}</span>
+                                                        </div>
+                                                        {edu.periodo && (
+                                                            <span className="crono-date-badge">{edu.periodo}</span>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </section>
+                                )}
+
+                                {/* Habilidades y Tecnologías — Badges ATS */}
+                                {datos.habilidades?.length > 0 && (
+                                    <section className="crono-section">
+                                        <div className="crono-section-header">
+                                            <span className="crono-section-bar"></span>
+                                            <h2 className="crono-section-title">Habilidades y Tecnologías</h2>
+                                        </div>
+                                        <div className="crono-skills-container">
+                                            {datos.habilidades.map((hab, hi) => (
+                                                <span className="crono-skill-pill" key={hi}>{hab}</span>
+                                            ))}
+                                        </div>
+                                    </section>
+                                )}
+
+                                {/* Proyectos Destacados — Cronológico Inverso */}
+                                {tieneProyectos && (
+                                    <section className="crono-section">
+                                        <div className="crono-section-header">
+                                            <span className="crono-section-bar"></span>
+                                            <h2 className="crono-section-title">Proyectos Destacados</h2>
+                                        </div>
+                                        <div className="crono-timeline">
+                                            {datos.proyectos.filter(p => p.nombre || p.descripcion).map((proj, pi) => {
+                                                const bullets = proj.descripcion
+                                                    ? proj.descripcion.split("\n").map(l => l.trim()).filter(Boolean)
+                                                    : [];
+                                                return (
+                                                    <div className="crono-entry" key={pi}>
+                                                        <div className="crono-entry-header">
+                                                            <div className="crono-entry-titles">
+                                                                <span className="crono-entry-role">{proj.nombre || "Proyecto"}</span>
+                                                                {proj.rol && <span className="crono-entry-company">{proj.rol}</span>}
+                                                            </div>
+                                                            {proj.periodo && <span className="crono-date-badge">{proj.periodo}</span>}
+                                                        </div>
+                                                        {bullets.length > 0 && (
+                                                            <ul className="crono-bullets">
+                                                                {bullets.map((b, bi) => (
+                                                                    <li key={bi}>{b.replace(/^[•\-\*]\s*/, "")}</li>
+                                                                ))}
+                                                            </ul>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </section>
+                                )}
+
+                                {/* Certificaciones — Cronológico Inverso */}
+                                {tieneCertificaciones && (
+                                    <section className="crono-section">
+                                        <div className="crono-section-header">
+                                            <span className="crono-section-bar"></span>
+                                            <h2 className="crono-section-title">Certificaciones y Cursos</h2>
+                                        </div>
+                                        <div className="crono-timeline">
+                                            {datos.certificaciones.filter(c => c.titulo || c.institucion).map((cert, ci) => (
+                                                <div className="crono-entry" key={ci}>
+                                                    <div className="crono-entry-header">
+                                                        <div className="crono-entry-titles">
+                                                            <span className="crono-entry-role">{cert.titulo || "Certificación"}</span>
+                                                            {cert.institucion && <span className="crono-entry-company">{cert.institucion}</span>}
+                                                        </div>
+                                                        {cert.periodo && <span className="crono-date-badge">{cert.periodo}</span>}
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </section>
+                                )}
+
+                                {/* Idiomas — Cronológico Inverso */}
+                                {tieneIdiomas && (
+                                    <section className="crono-section">
+                                        <div className="crono-section-header">
+                                            <span className="crono-section-bar"></span>
+                                            <h2 className="crono-section-title">Idiomas</h2>
+                                        </div>
+                                        <div className="crono-skills-container">
+                                            {datos.idiomas.filter(l => l.idioma).map((idi, li) => (
+                                                <span className="crono-skill-pill" key={li}>
+                                                    {idi.idioma}{idi.nivel ? ` — ${idi.nivel}` : ""}
+                                                </span>
+                                            ))}
+                                        </div>
+                                    </section>
+                                )}
+                            </div>
+                        ) : formato === "funcional" ? (
+                            <div className="preview-document funcional-doc">
+                                {/* Cabecera Funcional */}
+                                <header className="funcional-header">
+                                    <div className="funcional-header-main">
+                                        <h1 className="funcional-name">{datos.nombreCompleto || "NOMBRE COMPLETO"}</h1>
+                                        {datos.profesionTitulo && (
+                                            <div className="funcional-subheading">{datos.profesionTitulo}</div>
+                                        )}
+                                    </div>
+                                    <div className="funcional-contact-bar">
+                                        {datos.email && (
+                                            <span className="funcional-contact-item">
+                                                <IoMailOutline size={13} />
+                                                <span>{datos.email}</span>
+                                            </span>
+                                        )}
+                                        {datos.telefono && (
+                                            <span className="funcional-contact-item">
+                                                <IoCallOutline size={13} />
+                                                <span>{datos.telefono}</span>
+                                            </span>
+                                        )}
+                                        {datos.ubicacion && (
+                                            <span className="funcional-contact-item">
+                                                <IoLocationOutline size={13} />
+                                                <span>{datos.ubicacion}</span>
+                                            </span>
+                                        )}
+                                        {listaEnlaces.map((url, li) => (
+                                            <span className="funcional-contact-item" key={li}>
+                                                <IoLinkOutline size={13} />
+                                                <span>{url}</span>
+                                            </span>
+                                        ))}
+                                    </div>
+                                </header>
+
+                                {/* Perfil Profesional / Propuesta de Valor */}
+                                {datos.resumen && (
+                                    <section className="funcional-section">
+                                        <div className="funcional-section-header">
+                                            <h2 className="funcional-section-title">Perfil y Enfoque Profesional</h2>
+                                        </div>
+                                        <p className="funcional-summary">{datos.resumen}</p>
+                                    </section>
+                                )}
+
+                                {/* Competencias Clave y Especialidades — Núcleo del Formato Funcional */}
+                                {datos.habilidades?.length > 0 && (
+                                    <section className="funcional-section">
+                                        <div className="funcional-section-header">
+                                            <h2 className="funcional-section-title">Competencias Clave y Especialidades</h2>
+                                        </div>
+                                        <div className="funcional-skills-grid">
+                                            {datos.habilidades.map((hab, idx) => (
+                                                <div className="funcional-skill-card" key={idx}>
+                                                    <span className="funcional-skill-bullet">◆</span>
+                                                    <span className="funcional-skill-text">{hab}</span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </section>
+                                )}
+
+                                {/* Experiencia y Logros Funcionales */}
+                                {datos.experiencia?.length > 0 && datos.experiencia.some(e => e.puesto || e.empresa) && (
+                                    <section className="funcional-section">
+                                        <div className="funcional-section-header">
+                                            <h2 className="funcional-section-title">Experiencia y Logros Funcionales</h2>
+                                        </div>
+                                        <div className="funcional-experience-list">
+                                            {datos.experiencia.filter(e => e.puesto || e.empresa).map((exp, i) => {
+                                                const bullets = exp.descripcion
+                                                    ? exp.descripcion.split("\n").map(l => l.trim()).filter(Boolean)
+                                                    : [];
+                                                return (
+                                                    <div className="funcional-entry" key={i}>
+                                                        <div className="funcional-entry-header">
+                                                            <div className="funcional-entry-title-wrap">
+                                                                <span className="funcional-entry-role">{exp.puesto || "Cargo"}</span>
+                                                                <span className="funcional-entry-company">
+                                                                    {exp.empresa || "Empresa"}
+                                                                    {datos.ubicacion && <span> — {datos.ubicacion}</span>}
+                                                                </span>
+                                                            </div>
+                                                            {exp.periodo && (
+                                                                <span className="funcional-date">{exp.periodo}</span>
+                                                            )}
+                                                        </div>
+                                                        {bullets.length > 0 && (
+                                                            <ul className="funcional-bullets">
+                                                                {bullets.map((b, bi) => (
+                                                                    <li key={bi}>{b.replace(/^[•\-\*]\s*/, "")}</li>
+                                                                ))}
+                                                            </ul>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </section>
+                                )}
+
+                                {/* Educación y Credenciales */}
+                                {datos.educacion?.length > 0 && datos.educacion.some(e => e.titulo || e.institucion) && (
+                                    <section className="funcional-section">
+                                        <div className="funcional-section-header">
+                                            <h2 className="funcional-section-title">Educación y Credenciales</h2>
+                                        </div>
+                                        <div className="funcional-edu-grid">
+                                            {datos.educacion.filter(e => e.titulo || e.institucion).map((edu, i) => (
+                                                <div className="funcional-edu-item" key={i}>
+                                                    <div className="funcional-edu-main">
+                                                        <span className="funcional-edu-degree">{edu.titulo || "Título / Grado"}</span>
+                                                        <span className="funcional-edu-school">{edu.institucion || "Institución"}</span>
+                                                    </div>
+                                                    {edu.periodo && (
+                                                        <span className="funcional-edu-date">{edu.periodo}</span>
+                                                    )}
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </section>
+                                )}
+
+                                {/* Proyectos Destacados — Funcional */}
+                                {tieneProyectos && (
+                                    <section className="funcional-section">
+                                        <div className="funcional-section-header">
+                                            <h2 className="funcional-section-title">Proyectos Destacados</h2>
+                                        </div>
+                                        <div className="funcional-experience-list">
+                                            {datos.proyectos.filter(p => p.nombre || p.descripcion).map((proj, pi) => {
+                                                const bullets = proj.descripcion
+                                                    ? proj.descripcion.split("\n").map(l => l.trim()).filter(Boolean)
+                                                    : [];
+                                                return (
+                                                    <div className="funcional-entry" key={pi}>
+                                                        <div className="funcional-entry-header">
+                                                            <div className="funcional-entry-title-wrap">
+                                                                <span className="funcional-entry-role">{proj.nombre || "Proyecto"}</span>
+                                                                {proj.rol && <span className="funcional-entry-company">{proj.rol}</span>}
+                                                            </div>
+                                                            {proj.periodo && <span className="funcional-date">{proj.periodo}</span>}
+                                                        </div>
+                                                        {bullets.length > 0 && (
+                                                            <ul className="funcional-bullets">
+                                                                {bullets.map((b, bi) => (
+                                                                    <li key={bi}>{b.replace(/^[•\-\*]\s*/, "")}</li>
+                                                                ))}
+                                                            </ul>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </section>
+                                )}
+
+                                {/* Certificaciones — Funcional */}
+                                {tieneCertificaciones && (
+                                    <section className="funcional-section">
+                                        <div className="funcional-section-header">
+                                            <h2 className="funcional-section-title">Certificaciones y Cursos</h2>
+                                        </div>
+                                        <div className="funcional-edu-grid">
+                                            {datos.certificaciones.filter(c => c.titulo || c.institucion).map((cert, ci) => (
+                                                <div className="funcional-edu-item" key={ci}>
+                                                    <div className="funcional-edu-main">
+                                                        <span className="funcional-edu-degree">{cert.titulo || "Certificación"}</span>
+                                                        {cert.institucion && <span className="funcional-edu-school">{cert.institucion}</span>}
+                                                    </div>
+                                                    {cert.periodo && <span className="funcional-edu-date">{cert.periodo}</span>}
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </section>
+                                )}
+
+                                {/* Idiomas — Funcional */}
+                                {tieneIdiomas && (
+                                    <section className="funcional-section">
+                                        <div className="funcional-section-header">
+                                            <h2 className="funcional-section-title">Idiomas</h2>
+                                        </div>
+                                        <div className="funcional-skills-grid">
+                                            {datos.idiomas.filter(l => l.idioma).map((idi, li) => (
+                                                <div className="funcional-skill-card" key={li}>
+                                                    <span className="funcional-skill-bullet">◆</span>
+                                                    <span className="funcional-skill-text">
+                                                        {idi.idioma}{idi.nivel ? ` (${idi.nivel})` : ""}
+                                                    </span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </section>
+                                )}
+                            </div>
+                        ) : (
+                            <div className="preview-document harvard-doc">
+                                {/* Cabecera Harvard: Nombre centrado en mayúsculas y línea de contacto */}
+                                <header className="harvard-header">
+                                    <h1 className="harvard-name">{datos.nombreCompleto || "NOMBRE COMPLETO"}</h1>
+                                    {datos.profesionTitulo && (
+                                        <div className="harvard-subheading">{datos.profesionTitulo}</div>
+                                    )}
+                                    <div className="harvard-contact">
+                                        {[datos.ubicacion, datos.telefono, datos.email, ...listaEnlaces].filter(Boolean).map((item, idx, arr) => (
+                                            <React.Fragment key={idx}>
+                                                <span>{item}</span>
+                                                {idx < arr.length - 1 && <span className="harvard-sep">•</span>}
+                                            </React.Fragment>
+                                        ))}
+                                    </div>
+                                </header>
+
+                                {/* Resumen Profesional (si aplica) */}
+                                {datos.resumen && (
+                                    <section className="harvard-section">
+                                        <h2 className="harvard-section-title">Resumen Profesional</h2>
+                                        <p className="harvard-summary">{datos.resumen}</p>
+                                    </section>
+                                )}
+
+                                {/* Educación — Sección estándar Harvard College */}
+                                {datos.educacion?.length > 0 && datos.educacion.some(e => e.titulo || e.institucion) && (
+                                    <section className="harvard-section">
+                                        <h2 className="harvard-section-title">Educación</h2>
+                                        {datos.educacion.filter(e => e.titulo || e.institucion).map((edu, i) => (
+                                            <div className="harvard-entry" key={i}>
+                                                <div className="harvard-entry-row">
+                                                    <span className="harvard-org">{edu.institucion || "Institución"}</span>
+                                                    <span className="harvard-loc">{datos.ubicacion || ""}</span>
+                                                </div>
+                                                <div className="harvard-entry-row">
+                                                    <span className="harvard-sub">{edu.titulo || "Título / Grado"}</span>
+                                                    <span className="harvard-date">{edu.periodo || ""}</span>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </section>
+                                )}
+
+                                {/* Experiencia Laboral — Título de empresa en negrita, fechas a la derecha y viñetas de acción */}
+                                {datos.experiencia?.length > 0 && datos.experiencia.some(e => e.puesto || e.empresa) && (
+                                    <section className="harvard-section">
+                                        <h2 className="harvard-section-title">Experiencia Laboral</h2>
+                                        {datos.experiencia.filter(e => e.puesto || e.empresa).map((exp, i) => {
+                                            const bullets = exp.descripcion
+                                                ? exp.descripcion.split("\n").map(l => l.trim()).filter(Boolean)
+                                                : [];
+                                            return (
+                                                <div className="harvard-entry" key={i}>
+                                                    <div className="harvard-entry-row">
+                                                        <span className="harvard-org">{exp.empresa || "Empresa"}</span>
+                                                        <span className="harvard-loc">{datos.ubicacion || ""}</span>
+                                                    </div>
+                                                    <div className="harvard-entry-row">
+                                                        <span className="harvard-sub">{exp.puesto || "Cargo"}</span>
+                                                        <span className="harvard-date">{exp.periodo || ""}</span>
+                                                    </div>
+                                                    {bullets.length > 0 && (
+                                                        <ul className="harvard-bullets">
+                                                            {bullets.map((b, bi) => (
+                                                                <li key={bi}>{b.replace(/^[•\-\*]\s*/, "")}</li>
+                                                            ))}
+                                                        </ul>
+                                                    )}
+                                                </div>
+                                            );
+                                        })}
+                                    </section>
+                                )}
+
+                                {/* Habilidades — Listado limpio en texto ATS compliant */}
+                                {(datos.habilidades?.length > 0 || tieneIdiomas) && (
+                                    <section className="harvard-section">
+                                        <h2 className="harvard-section-title">Habilidades e Información Adicional</h2>
+                                        <div className="harvard-skills-block">
+                                            {datos.habilidades?.length > 0 && (
+                                                <p className="harvard-skill-line">
+                                                    <span className="harvard-bold">Habilidades Técnicas: </span>
+                                                    <span className="harvard-regular">{datos.habilidades.join(", ")}</span>
+                                                </p>
+                                            )}
+                                            {tieneIdiomas && (
+                                                <p className="harvard-skill-line">
+                                                    <span className="harvard-bold">Idiomas: </span>
+                                                    <span className="harvard-regular">
+                                                        {datos.idiomas.filter(l => l.idioma).map(l => `${l.idioma}${l.nivel ? ` (${l.nivel})` : ""}`).join(", ")}
+                                                    </span>
+                                                </p>
+                                            )}
+                                        </div>
+                                    </section>
+                                )}
+
+                                {/* Proyectos Destacados — Harvard */}
+                                {tieneProyectos && (
+                                    <section className="harvard-section">
+                                        <h2 className="harvard-section-title">Proyectos Destacados</h2>
+                                        {datos.proyectos.filter(p => p.nombre || p.descripcion).map((proj, pi) => {
+                                            const bullets = proj.descripcion
+                                                ? proj.descripcion.split("\n").map(l => l.trim()).filter(Boolean)
+                                                : [];
+                                            return (
+                                                <div className="harvard-entry" key={pi}>
+                                                    <div className="harvard-entry-row">
+                                                        <span className="harvard-org">{proj.nombre || "Proyecto"}</span>
+                                                        <span className="harvard-date">{proj.periodo || ""}</span>
+                                                    </div>
+                                                    {proj.rol && (
+                                                        <div className="harvard-entry-row">
+                                                            <span className="harvard-sub">{proj.rol}</span>
+                                                        </div>
+                                                    )}
+                                                    {bullets.length > 0 && (
+                                                        <ul className="harvard-bullets">
+                                                            {bullets.map((b, bi) => (
+                                                                <li key={bi}>{b.replace(/^[•\-\*]\s*/, "")}</li>
+                                                            ))}
+                                                        </ul>
+                                                    )}
+                                                </div>
+                                            );
+                                        })}
+                                    </section>
+                                )}
+
+                                {/* Certificaciones — Harvard */}
+                                {tieneCertificaciones && (
+                                    <section className="harvard-section">
+                                        <h2 className="harvard-section-title">Certificaciones y Cursos</h2>
+                                        {datos.certificaciones.filter(c => c.titulo || c.institucion).map((cert, ci) => (
+                                            <div className="harvard-entry" key={ci}>
+                                                <div className="harvard-entry-row">
+                                                    <span className="harvard-org">{cert.titulo || "Certificación"}</span>
+                                                    <span className="harvard-date">{cert.periodo || ""}</span>
+                                                </div>
+                                                {cert.institucion && (
+                                                    <div className="harvard-entry-row">
+                                                        <span className="harvard-sub">{cert.institucion}</span>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        ))}
+                                    </section>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+}

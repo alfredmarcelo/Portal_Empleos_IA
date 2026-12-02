@@ -5,6 +5,9 @@
 }
 
 .Nav-Section-Item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   color: var(--text-primary);
   cursor: pointer;
   font-size: 15px;
@@ -19,4 +22,19 @@
 .Nav-Section-Item.active {
   color: var(--accent-color, #4dabf7);
   font-weight: 600;
+}
+
+.Nav-Section-Item.locked {
+  color: var(--text-secondary);
+  opacity: 0.72;
+}
+
+.Nav-Section-Item.locked:hover {
+  color: var(--text-primary);
+  opacity: 1;
+}
+
+.Nav-Section-Lock {
+  flex-shrink: 0;
+  opacity: 0.85;
 }

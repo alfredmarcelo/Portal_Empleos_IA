@@ -31,11 +31,35 @@ except ImportError:
 from bs4 import BeautifulSoup
 
 try:
-    from normalizador_ia import NormalizadorIAVacantes
+    from normalizador_ia import (
+        NormalizadorIAVacantes,
+        normalizar_sueldo_resumido,
+        normalizar_empresa_resumida,
+        normalizar_ubicacion_resumida,
+        normalizar_horario_resumido,
+        normalizar_telefono_resumido
+    )
     from localizador_ubicacion import LocalizadorUbicacionIA
+    from enriquecedor_contacto import (
+        EnriquecedorContactoWeb,
+        extraer_emails_validos,
+        extraer_telefonos_validos
+    )
 except ImportError:
-    from Scrap.normalizador_ia import NormalizadorIAVacantes
+    from Scrap.normalizador_ia import (
+        NormalizadorIAVacantes,
+        normalizar_sueldo_resumido,
+        normalizar_empresa_resumida,
+        normalizar_ubicacion_resumida,
+        normalizar_horario_resumido,
+        normalizar_telefono_resumido
+    )
     from Scrap.localizador_ubicacion import LocalizadorUbicacionIA
+    from Scrap.enriquecedor_contacto import (
+        EnriquecedorContactoWeb,
+        extraer_emails_validos,
+        extraer_telefonos_validos
+    )
 
 BASE_URL = "https://tuempleord.do"
 AJAX_URL = "https://tuempleord.do/jm-ajax/get_listings/"
@@ -86,6 +110,41 @@ def limpiar_texto(texto: Optional[str]) -> str:
     texto = re.sub(r'[ \t]+', ' ', texto)
     texto = re.sub(r'\n{3,}', '\n\n', texto)
     return texto.strip()
+
+
+def extraer_telefonos_rd(texto: Optional[str], soup: Optional[BeautifulSoup] = None) -> List[str]:
+    """
+    Extrae números de teléfono y WhatsApp dominicanos válidos (809, 829, 849).
+    Soporta formatos: +1 (809) 123-4567, 809-123-4567, 809 123 4567, 8091234567,
+    enlaces tel: y enlaces de WhatsApp (wa.me, api.whatsapp.com).
+    """
+    if not texto and not soup:
+        return []
+
+    patron = re.compile(r'(?:(?:\+?1[\s.-]?)?\(?(8[024]9)\)?[\s.-]?(\d{3})[\s.-]?(\d{4}))\b')
+    encontrados = []
+    vistos = set()
+
+    # 1. Enlaces tel: o wa.me en HTML (descartando enlaces de compartir sin número como ?text=)
+    if soup:
+        for a in soup.find_all("a", href=True):
+            href = a.get("href", "")
+            if href.startswith("tel:") or ("wa.me" in href and "text=" not in href) or ("whatsapp.com" in href and "send?phone=" in href):
+                for match in patron.finditer(href):
+                    num = f"{match.group(1)}-{match.group(2)}-{match.group(3)}"
+                    if num not in vistos:
+                        vistos.add(num)
+                        encontrados.append(num)
+
+    # 2. Búsqueda en el texto
+    if texto:
+        for match in patron.finditer(texto):
+            num = f"{match.group(1)}-{match.group(2)}-{match.group(3)}"
+            if num not in vistos:
+                vistos.add(num)
+                encontrados.append(num)
+
+    return encontrados
 
 
 def parsear_fecha_publicacion(fecha_str: str, fecha_referencia: Optional[datetime] = None) -> Optional[datetime]:
@@ -250,23 +309,22 @@ def extraer_metadatos_detalle(url_vacante: str) -> Dict[str, Any]:
 
         texto_general = detalles["descripcion_completa"]
 
-        # 3. Extraer correo electrónico de postulación
+        # 3. Extraer correo electrónico de postulación (elemento dedicado, mailto: y texto)
         email_el = soup.find(class_="job_application_email")
         if email_el:
             email_txt = email_el.get_text(strip=True)
             if "@" in email_txt:
                 detalles["email_contacto"] = email_txt
 
-        if not detalles["email_contacto"] and texto_general:
-            match_email = re.search(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', texto_general)
-            if match_email:
-                detalles["email_contacto"] = match_email.group(0).strip()
+        if not detalles["email_contacto"]:
+            ems = extraer_emails_validos(texto_general or soup.get_text(), soup=soup)
+            if ems:
+                detalles["email_contacto"] = ems[0]
 
-        # 4. Extraer números telefónicos dominicanos
-        if texto_general:
-            telefonos = re.findall(r'(?:(?:809|829|849)[\s.-]?\d{3}[\s.-]?\d{4})', texto_general)
-            if telefonos:
-                detalles["telefono_contacto"] = telefonos[0].strip()
+        # 4. Extraer números telefónicos dominicanos y enlaces tel:/WhatsApp
+        tels_encontrados = extraer_telefonos_validos(texto_general or soup.get_text(), soup=soup)
+        if tels_encontrados:
+            detalles["telefono_contacto"] = ", ".join(tels_encontrados)
 
     except Exception as e:
         log_warning(f"No se pudieron obtener detalles completos de {url_vacante}: {e}")
@@ -284,7 +342,7 @@ def extraer_vacantes_de_html(
     soup = BeautifulSoup(html_content, "html.parser")
     items = soup.find_all("li", class_=lambda c: c and "job_listing" in c)
     vacantes = []
-    fin_por_antiguedad = False
+    tarjetas_viejas = 0
     seen_ids = set()
 
     if fecha_referencia is None:
@@ -326,7 +384,7 @@ def extraer_vacantes_de_html(
         dt_tarjeta = parsear_fecha_publicacion(fecha_tarjeta, fecha_referencia)
         if fecha_limite and dt_tarjeta:
             if dt_tarjeta < fecha_limite:
-                fin_por_antiguedad = True
+                tarjetas_viejas += 1
                 continue
 
         # Ubicación inferida de clases (ej. provincia-santo-domingo) o tarjeta
@@ -340,31 +398,46 @@ def extraer_vacantes_de_html(
         p_resumen = item.find("p", class_="p2")
         resumen_corto = p_resumen.get_text(strip=True) if p_resumen else ""
 
+        # Extraer teléfono preliminar de la tarjeta
+        telefonos_tarjeta = extraer_telefonos_rd(resumen_corto, soup=item)
+        tel_tarjeta = ", ".join(telefonos_tarjeta) if telefonos_tarjeta else "No especificado"
+
+        empresa_norm = normalizar_empresa_resumida(empresa, puesto=titulo)
+        ubicacion_norm = normalizar_ubicacion_resumida(ubicacion)
+        horario_norm = normalizar_horario_resumido(detectar_horario(titulo + " " + resumen_corto))
+        telefono_norm = normalizar_telefono_resumido(tel_tarjeta)
+
         # Construir objeto base
         oferta_obj = {
             "id_oferta": int(oferta_id) if oferta_id.isdigit() else oferta_id,
             "puesto": titulo,
-            "empresa": empresa if empresa and empresa.lower() != "confidencial" else "Confidencial",
-            "ubicacion": ubicacion,
-            "ciudad": ubicacion,
-            "provincia": ubicacion,
+            "empresa": empresa_norm,
+            "ubicacion": ubicacion_norm,
+            "ciudad": ubicacion_norm,
+            "provincia": ubicacion_norm,
             "pais": "República Dominicana",
             "modalidad": detectar_modalidad(titulo + " " + resumen_corto),
-            "horario": detectar_horario(titulo + " " + resumen_corto),
-            "salario_mostrado": "No especificado",
+            "horario": horario_norm,
+            "salario_mostrado": "A convenir",
             "sueldo": 0,
             "fecha_publicacion": fecha_tarjeta,
             "resumen_corto": resumen_corto,
             "descripcion": resumen_corto,
             "url_oferta": url_oferta,
             "url_postular": url_oferta,
-            "telefono": "No especificado",
+            "telefono": telefono_norm,
             "email": "No especificado",
             "sexo": detectar_sexo(titulo + " " + resumen_corto),
             "requisitos": [],
             "beneficios": [],
-            "palabras_clave": [ubicacion],
-            "etiquetas": [ubicacion],
+            "palabras_clave": [ubicacion_norm],
+            "etiquetas": [ubicacion_norm],
+            "formato_sueldo": "A convenir",
+            "formato_empresa": empresa_norm,
+            "formato_ubicacion": ubicacion_norm,
+            "formato_horario": horario_norm,
+            "formato_telefono": telefono_norm,
+            "formato_distancia": "No calculada",
             "detalles": {}
         }
 
@@ -378,37 +451,57 @@ def extraer_vacantes_de_html(
             if fecha_iso:
                 dt_iso = parsear_fecha_publicacion(fecha_iso, fecha_referencia)
                 if fecha_limite and dt_iso and dt_iso < fecha_limite:
-                    fin_por_antiguedad = True
+                    tarjetas_viejas += 1
                     continue
                 oferta_obj["fecha_publicacion"] = fecha_iso
 
             if detalles_profundos.get("empresa_detalle"):
-                oferta_obj["empresa"] = detalles_profundos["empresa_detalle"]
+                oferta_obj["empresa"] = normalizar_empresa_resumida(detalles_profundos["empresa_detalle"], puesto=titulo)
 
             if detalles_profundos.get("ubicacion_detalle"):
-                oferta_obj["ubicacion"] = detalles_profundos["ubicacion_detalle"]
-                oferta_obj["ciudad"] = detalles_profundos["ubicacion_detalle"]
+                loc_norm = normalizar_ubicacion_resumida(detalles_profundos["ubicacion_detalle"])
+                oferta_obj["ubicacion"] = loc_norm
+                oferta_obj["ciudad"] = loc_norm
 
             if detalles_profundos.get("email_contacto"):
                 oferta_obj["email"] = detalles_profundos["email_contacto"]
 
             if detalles_profundos.get("telefono_contacto"):
-                oferta_obj["telefono"] = detalles_profundos["telefono_contacto"]
+                oferta_obj["telefono"] = normalizar_telefono_resumido(detalles_profundos["telefono_contacto"])
 
             desc_comp = detalles_profundos.get("descripcion_completa") or ""
             if desc_comp:
                 oferta_obj["descripcion"] = desc_comp
                 oferta_obj["modalidad"] = detectar_modalidad(titulo + " " + desc_comp)
-                oferta_obj["horario"] = detectar_horario(titulo + " " + desc_comp)
+                oferta_obj["horario"] = normalizar_horario_resumido(detectar_horario(titulo + " " + desc_comp))
                 oferta_obj["sexo"] = detectar_sexo(titulo + " " + desc_comp)
                 
                 # Buscar salario en texto completo
                 sal_detectado = extraer_sueldo_texto(desc_comp)
                 if sal_detectado:
-                    oferta_obj["salario_mostrado"] = sal_detectado
+                    oferta_obj["salario_mostrado"] = normalizar_sueldo_resumido(sal_detectado)
+
+                # Si no se detectó teléfono en detalles profundos, buscar en la descripción
+                if oferta_obj.get("telefono") in ["Sin teléfono", "No especificado", ""]:
+                    oferta_obj["telefono"] = normalizar_telefono_resumido(desc_comp)
+
+                # Si no se detectó email en detalles profundos, buscar en la descripción
+                if oferta_obj.get("email") in ["No especificado", ""]:
+                    ems = extraer_emails_validos(desc_comp)
+                    if ems:
+                        oferta_obj["email"] = ems[0]
+
+        # Actualizar formatos estándar
+        oferta_obj["formato_sueldo"] = normalizar_sueldo_resumido(oferta_obj.get("salario_mostrado", "A convenir"))
+        oferta_obj["formato_empresa"] = normalizar_empresa_resumida(oferta_obj.get("empresa", empresa_norm), puesto=titulo)
+        oferta_obj["formato_ubicacion"] = normalizar_ubicacion_resumida(oferta_obj.get("ubicacion", ubicacion_norm))
+        oferta_obj["formato_horario"] = normalizar_horario_resumido(oferta_obj.get("horario", horario_norm))
+        oferta_obj["formato_telefono"] = normalizar_telefono_resumido(oferta_obj.get("telefono", telefono_norm))
+        oferta_obj["formato_distancia"] = "No calculada"
 
         vacantes.append(oferta_obj)
 
+    fin_por_antiguedad = (len(vacantes) == 0 and tarjetas_viejas > 0)
     return vacantes, fin_por_antiguedad
 
 
@@ -477,7 +570,7 @@ def normalizar_ubicacion_tuempleord(provincia: str) -> str:
 
 
 def scrape_vacantes_tuempleord(
-    max_paginas: int = 1, 
+    max_paginas: int = 5, 
     dias_max: int = 30, 
     provincia: str = "todas", 
     fetch_details: bool = True,
@@ -491,11 +584,11 @@ def scrape_vacantes_tuempleord(
     fecha_limite = fecha_referencia - timedelta(days=dias_max)
     
     es_todas = not provincia or provincia.lower().strip() in ["todas", "all", "nacional", "rd", "todo"]
-    ambito_str = "Toda República Dominicana (Todas las provincias)" if es_todas else f"Provincia / Demarcación: {normalizar_ubicacion_tuempleord(provincia)}"
+    ambito_str = "Toda República Dominicana (Todas las provincias y áreas)" if es_todas else f"Provincia / Demarcación: {normalizar_ubicacion_tuempleord(provincia)} (Todas las áreas)"
 
-    log_info(f"Ámbito territorial: {Colors.BOLD}{ambito_str}{Colors.RESET}")
+    log_info(f"Ámbito territorial y funcional: {Colors.BOLD}{ambito_str}{Colors.RESET}")
     log_info(f"Fecha actual (referencia): {Colors.BOLD}{fecha_referencia.strftime('%Y-%m-%d %H:%M')}{Colors.RESET}")
-    log_info(f"Límite máximo de antigüedad: {Colors.BOLD}{dias_max} días{Colors.RESET} (publicadas desde {Colors.BOLD}{fecha_limite.strftime('%Y-%m-%d')}{Colors.RESET})")
+    log_info(f"Límite máximo de antigüedad: {Colors.BOLD}{dias_max} días / 1 mes{Colors.RESET} (publicadas desde {Colors.BOLD}{fecha_limite.strftime('%Y-%m-%d')}{Colors.RESET})")
     if limite and limite > 0:
         log_info(f"Límite rápido configurado: {Colors.BOLD}máximo {limite} vacantes{Colors.RESET} para agilizar pruebas")
 
@@ -646,10 +739,10 @@ def scrape_vacantes_tuempleord_todas_provincias(
 
 def main():
     parser = argparse.ArgumentParser(description="Scraper de vacantes recientes en Tu Empleo RD (tuempleord.do)")
-    parser.add_argument("-p", "--paginas", type=int, default=1, help="Número máximo de páginas a escanear (default: 1)")
-    parser.add_argument("-l", "--limite", type=int, default=200000, help="Límite máximo de vacantes a extraer para pruebas rápidas (default: 5, use 0 para ilimitadas)")
+    parser.add_argument("-p", "--paginas", type=int, default=5, help="Número máximo de páginas a escanear para cubrir hasta 1 mes (default: 5)")
+    parser.add_argument("-l", "--limite", type=int, default=200000, help="Límite máximo de vacantes a extraer (default: 200000, use 0 para ilimitadas)")
     parser.add_argument("-d", "--dias", type=int, default=30, help="Antigüedad máxima en días (default: 30 días / 1 mes)")
-    parser.add_argument("--provincia", type=str, default="todas", help="Provincia a buscar (default: 'todas' para toda República Dominicana, o ej: 'santiago', 'la-romana', 'punta-cana', etc.)")
+    parser.add_argument("--provincia", type=str, default="todas", help="Provincia a buscar (default: 'todas' para toda República Dominicana y todas las áreas)")
     parser.add_argument("--todas-provincias", action="store_true", help="Recorrer cada provincia de RD una por una con el filtro de ubicación")
     parser.add_argument("-o", "--output", type=str, default=None, help="Ruta del archivo JSON de salida")
     parser.add_argument("--sin-detalles", action="store_true", help="No visitar las páginas individuales para extraer descripción completa")
@@ -660,6 +753,8 @@ def main():
     parser.add_argument("--no-ai", dest="ai", action="store_false", help="Desactivar normalización con IA")
     parser.add_argument("--ubicacion-exacta", dest="ubicacion_exacta", action="store_true", default=False, help="Buscar ubicación exacta y coordenadas GPS del negocio con IA (default: False, usar localizador_ubicacion.py por separado)")
     parser.add_argument("--no-ubicacion-exacta", dest="ubicacion_exacta", action="store_false", help="Desactivar búsqueda de ubicación exacta")
+    parser.add_argument("--contacto-web", dest="contacto_web", action="store_true", default=True, help="Buscar correo y teléfono de las empresas en la web si faltan (default: True)")
+    parser.add_argument("--no-contacto-web", dest="contacto_web", action="store_false", help="Desactivar búsqueda web de correo y teléfono")
     parser.add_argument("--ai-model", type=str, default="maternion/ling-3.0-tiny:8b", help="Modelo de Ollama para normalización (default: maternion/ling-3.0-tiny:8b)")
     parser.add_argument("--ai-host", type=str, default="http://localhost:11434", help="Host de Ollama (default: http://localhost:11434)")
     args = parser.parse_args()
@@ -713,6 +808,11 @@ def main():
     if args.ubicacion_exacta and vacantes:
         localizador = LocalizadorUbicacionIA(host=args.ai_host, model=args.ai_model)
         vacantes = localizador.localizar_lote(vacantes)
+
+    # 3. Enriquecimiento web de correos y teléfonos faltantes
+    if args.contacto_web and vacantes:
+        enriquecedor = EnriquecedorContactoWeb()
+        vacantes = enriquecedor.enriquecer_lote(vacantes)
 
     tiempo_total = time.time() - inicio
 

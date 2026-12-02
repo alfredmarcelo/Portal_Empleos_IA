@@ -319,10 +319,61 @@ def obtener_expansiones_semanticas(texto: str) -> Tuple[List[str], List[str]]:
         subqs.extend(["desarrollador de software", "programador de sistemas"])
         kw_boost.extend(["desarrollador", "programador", "software", "developer", "sistemas"])
 
-    # 4. Cocina / Gastronomía
-    if re.search(r"\b(?:cocinar|gastronom[ií]a)\b", texto, re.IGNORECASE):
-        subqs.extend(["cocinero chef", "encargado de cocina"])
-        kw_boost.extend(["cocina", "cocinero", "chef", "panaderia", "reposteria"])
+    # 4. Cocina / Gastronomía / Alimentos / Restaurantes / Comida
+    if re.search(r"\b(?:comida|alimentos?|restaurantes?|cocin(?:ar|a|ero[as]?)|gastronom[ií]a|chef|culinari[ao]|reposter[ií]a|panader[ií]a|parriller[ao]|camarer[ao]|meser[ao])\b", texto, re.IGNORECASE):
+        subqs.extend([
+            "cocinero chef cocina",
+            "encargado de cocina",
+            "personal de restaurante y comida",
+            "panaderia reposteria"
+        ])
+        kw_boost.extend([
+            "cocina", "cocinero", "cocinera", "chef", "comida", "alimento", "alimentos",
+            "restaurante", "gastronomia", "panaderia", "reposteria", "camarero", "mesero",
+            "parrillero", "platos", "culinaria"
+        ])
+
+    # 5. Salud / Medicina / Farmacia / Cuidado
+    if re.search(r"\b(?:salud|m[eé]dic[ao]s?|medicina|enfermer[ao]s?|farmaci[ao]s?|cl[ií]nica|hospital|odontol[oó]g(?:o|a|ia)|cosmiatra|terapeuta)\b", texto, re.IGNORECASE):
+        subqs.extend([
+            "medico enfermero",
+            "asistente de farmacia",
+            "personal de salud clinica cosmiatra"
+        ])
+        kw_boost.extend([
+            "medico", "enfermero", "enfermera", "farmacia", "clinica", "salud", "hospital", "cosmiatra"
+        ])
+
+    # 6. Ventas / Comercio / Servicio al Cliente
+    if re.search(r"\b(?:ventas?|vender|comercial|atenci[oó]n(?:\s+al\s+cliente)?|cajer[ao]s?|call\s*center|servicio(?:\s+al\s+cliente)?|vendedor[ao]?)\b", texto, re.IGNORECASE):
+        subqs.extend([
+            "ejecutivo de ventas comercial",
+            "representante servicio al cliente",
+            "cajero atencion al cliente"
+        ])
+        kw_boost.extend([
+            "ventas", "vendedor", "comercial", "cliente", "cajero", "atencion", "call center"
+        ])
+
+    # 7. Limpieza / Conserjería / Mantenimiento
+    if re.search(r"\b(?:limpieza|limpiar|mantenimiento|conserje|aseo|afanador[ao]?|lavador[ao]?)\b", texto, re.IGNORECASE):
+        subqs.extend([
+            "personal de limpieza y mantenimiento",
+            "conserje mantenimiento"
+        ])
+        kw_boost.extend([
+            "limpieza", "mantenimiento", "conserje", "aseo", "limpiar"
+        ])
+
+    # 8. Logística / Almacén / Bodega / Despacho
+    if re.search(r"\b(?:almac[eé]n|almacenista|bodega|bodeguero|inventario|log[ií]stica|despacho|empaque|empacador[ao]?)\b", texto, re.IGNORECASE):
+        subqs.extend([
+            "auxiliar de almacen inventario",
+            "logistica despacho empaque"
+        ])
+        kw_boost.extend([
+            "almacen", "almacén", "bodega", "inventario", "logistica", "despacho", "empaque"
+        ])
 
     return subqs, list(dict.fromkeys(kw_boost))
 
@@ -468,7 +519,7 @@ def buscar(datos):
         puntos_acumulados = {}
 
         # 4. Ejecutar búsqueda vectorial para cada subconsulta
-        umbral_entrada = 0.15 if query_filter else 0.25
+        umbral_entrada = 0.15 if query_filter else 0.18
 
         for sub_q in subconsultas:
             query_vector = generar_embedding_consulta(sub_q)
@@ -478,7 +529,7 @@ def buscar(datos):
                 query_filter=query_filter,
                 with_payload=True,
                 score_threshold=umbral_entrada,
-                limit=20
+                limit=2000
             )
 
             for p in qdrant_res.points:
@@ -510,9 +561,9 @@ def buscar(datos):
 
         # 6. Umbral de caída relativa (Score Dropoff)
         if query_filter:
-            umbral_corte = max(top_score * 0.55, 0.20)
+            umbral_corte = max(top_score * 0.50, 0.18)
         else:
-            umbral_corte = max(top_score * 0.60, 0.28)
+            umbral_corte = max(top_score * 0.55, 0.22)
 
         print(f"📊 Top Score: {top_score:.4f} | Umbral adaptativo: {umbral_corte:.4f}")
 

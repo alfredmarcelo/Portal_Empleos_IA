@@ -1,0 +1,1448 @@
+#!/usr/bin/env python3
+"""
+Automatización de postulación a vacantes en TrabajosDiarios.com con Playwright + IA local (Ollama).
+
+Flujo:
+1. Carga el currículum real del candidato desde MongoDB (`cargar_perfil_cv`).
+2. Reutiliza la sesión autenticada guardada por `Prueba_registrar_usuario.py`
+   (o ejecuta autenticación automática vía Gmail OAuth si hace falta).
+3. Audita/rellena campos extra del perfil candidato (`/candidatos/perfil`) usando Ollama + CV
+   (en vista previa salvo `--actualizar-perfil`).
+4. Busca vacantes afines al CV en `/ofertas-trabajo` y elige la de mayor afinidad con Ollama.
+5. Detecta formularios y preguntas extra al postular, generando respuestas con Ollama
+   estrictamente basadas en el CV real + adjuntando CV PDF generado del CV en MongoDB.
+6. Toma capturas de pantalla antes del envío final (`--enviar` para confirmar envío real).
+   Opcionalmente, `--test-campos-extra` ejecuta además una verificación end-to-end del
+   rellenado IA sobre un cuestionario completo de preguntas adicionales antes de enviar.
+"""
+
+import os
+import re
+import sys
+import json
+import asyncio
+import argparse
+from typing import Any, Dict, List, Optional, Tuple
+
+import httpx
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
+import Prueba_registrar_usuario as pru  # noqa: E402
+import correos_pruebas as cp  # noqa: E402
+
+OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
+APP_FRONTEND_URL = os.getenv("APP_FRONTEND_URL", "http://localhost:5173")
+DEFAULT_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_trabajosdiarios.json")
+TRABAJOSDIARIOS_BASE = pru.TRABAJOSDIARIOS_BASE
+SCREENSHOTS_DIR = pru.SCREENSHOTS_DIR
+CAMPOS_EXCLUSION_SALARIO = (
+    "pretension_salarial",
+    "pretensión salarial",
+    "pretencion salarial",
+    "salario",
+    "sueldo",
+    "remuneracion",
+    "remuneración",
+)
+
+
+def _es_campo_salario(campo: Dict[str, Any]) -> bool:
+    """Devuelve True si el campo corresponde a pretensión salarial para dejarlo por defecto."""
+    texto = " ".join([
+        str(campo.get("label") or ""),
+        str(campo.get("name") or ""),
+        str(campo.get("id") or ""),
+        str(campo.get("placeholder") or ""),
+    ]).lower()
+    return any(k in texto for k in CAMPOS_EXCLUSION_SALARIO)
+
+
+def formatear_cv_para_ia(cv: Dict[str, Any]) -> str:
+    """Serializa el currículum de MongoDB a texto compacto para el LLM."""
+    lineas = [
+        f"Nombre completo: {cv.get('nombre_completo') or ''}",
+        f"Correo: {cv.get('email') or ''}",
+        f"Teléfono: {cv.get('telefono') or ''}",
+        f"Ubicación: {cv.get('ubicacion') or ''}",
+        f"Título profesional: {cv.get('titulo_profesional') or ''}",
+        f"Resumen: {cv.get('resumen') or ''}",
+    ]
+    habs = cv.get("habilidades") or []
+    if habs:
+        lineas.append("Habilidades: " + ", ".join(str(h) for h in habs))
+
+    exps = cv.get("experiencia") or []
+    if exps:
+        lineas.append("Experiencia laboral:")
+        for e in exps:
+            puesto = e.get("puesto") or ""
+            emp = e.get("empresa") or ""
+            per = e.get("periodo") or ""
+            desc = (e.get("descripcion") or "").replace("\n", " ").strip()
+            lineas.append(f"- {puesto} en {emp} ({per}): {desc[:450]}")
+
+    edus = cv.get("educacion") or []
+    if edus:
+        lineas.append("Educación:")
+        for ed in edus:
+            lineas.append(
+                f"- {ed.get('titulo') or ''} | {ed.get('institucion') or ''} ({ed.get('periodo') or ''})"
+            )
+
+    idiomas = cv.get("idiomas") or []
+    if idiomas:
+        lineas.append("Idiomas: " + json.dumps(idiomas, ensure_ascii=False))
+
+    return "\n".join(lineas)
+
+
+def _extraer_json_llm(texto: str) -> Dict[str, Any]:
+    """Parsea JSON devuelto por Ollama tolerando bloques markdown alrededor."""
+    raw = (texto or "").strip()
+    if not raw:
+        return {}
+    try:
+        return json.loads(raw)
+    except Exception:
+        pass
+    m = re.search(r"\{[\s\S]*\}", raw)
+    if m:
+        try:
+            return json.loads(m.group(0))
+        except Exception:
+            return {}
+    return {}
+
+
+def llamar_ollama_json(prompt_sistema: str, prompt_usuario: str, timeout: float = 45.0) -> Dict[str, Any]:
+    """Consulta el modelo local de Ollama forzando respuesta JSON sin bloqueos de razonamiento."""
+    modelo = cp._seleccionar_modelo_ollama(OLLAMA_URL)
+    payload = {
+        "model": modelo,
+        "messages": [
+            {"role": "system", "content": prompt_sistema},
+            {"role": "user", "content": prompt_usuario},
+        ],
+        "stream": False,
+        "think": False,
+        "format": "json",
+        "options": {"temperature": 0.1},
+    }
+    resp = httpx.post(f"{OLLAMA_URL.rstrip('/')}/api/chat", json=payload, timeout=timeout)
+    resp.raise_for_status()
+    data = resp.json()
+    contenido = ((data.get("message") or {}).get("content") or "").strip()
+    parsed = _extraer_json_llm(contenido)
+    if isinstance(parsed, dict):
+        parsed["_modelo_usado"] = modelo
+    return parsed
+
+
+async def exportar_cv_principal_app_pdf(
+    context,
+    cv: Dict[str, Any],
+    ruta_pdf: str,
+    reporte: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    Exporta a PDF el CV propio de la app guardado en MongoDB con la estrellita (`principal=True`),
+    capturando directamente la vista renderizada de la app (`http://localhost:5173`) en su formato
+    activo (`harvard` / `cronologico` / `funcional`) con respaldo exacto formato Harvard.
+    """
+    import html as html_lib
+
+    os.makedirs(os.path.dirname(os.path.abspath(ruta_pdf)), exist_ok=True)
+    formato = (cv.get("formato") or "harvard").lower()
+    info: Dict[str, Any] = {
+        "cv_id": cv.get("cv_id"),
+        "cv_nombre": cv.get("cv_nombre"),
+        "principal": cv.get("principal", False),
+        "formato": formato,
+        "origen_pdf": "respaldo_harvard_mongo",
+        "ruta_pdf": ruta_pdf,
+    }
+
+    # 1) Intentar renderizar y extraer directamente desde la app AutoEmpleo en ejecución
+    app_page = await context.new_page()
+    try:
+        await app_page.goto(APP_FRONTEND_URL, wait_until="domcontentloaded", timeout=8000)
+        await app_page.wait_for_timeout(1200)
+        nav_cv = app_page.locator(".Nav-Section-Item:has-text('Curriculum')").first
+        if await nav_cv.count() > 0:
+            await nav_cv.click()
+            await app_page.wait_for_selector(".preview-document", timeout=8000)
+            await app_page.wait_for_timeout(800)
+
+            # Asegurar que el CV marcado como Principal (estrellita) quede seleccionado
+            principal_item = app_page.locator(".item_curriculum:has(.item_curriculum_tag)").first
+            if await principal_item.count() > 0:
+                await principal_item.click()
+                await app_page.wait_for_timeout(400)
+
+            await _capturar(app_page, "apply_00_cv_principal_app.png", reporte)
+
+            doc_data = await app_page.evaluate(
+                """() => {
+                    const doc = document.querySelector(".preview-document");
+                    if (!doc) return null;
+                    let css = "";
+                    for (const sheet of document.styleSheets) {
+                        try {
+                            for (const rule of sheet.cssRules) css += rule.cssText + "\\n";
+                        } catch (e) {}
+                    }
+                    return { outerHTML: doc.outerHTML, className: doc.className, css };
+                }"""
+            )
+            if doc_data and doc_data.get("outerHTML"):
+                clean_html = f"""<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><style>
+{doc_data["css"]}
+@page {{ size: letter portrait; margin: 12mm 15mm; }}
+html, body {{ margin: 0 !important; padding: 0 !important; background: #fff !important; }}
+.preview-document {{ width: 100% !important; max-width: 100% !important; box-shadow: none !important; margin: 0 !important; padding: 0 !important; border: 0 !important; }}
+</style></head><body>{doc_data["outerHTML"]}</body></html>"""
+                pdf_page = await context.new_page()
+                try:
+                    await pdf_page.set_content(clean_html, wait_until="load")
+                    await pdf_page.pdf(path=ruta_pdf, format="Letter", print_background=True)
+                    info["origen_pdf"] = "app_en_vivo_cv_principal_estrellita"
+                    info["clase_documento"] = doc_data.get("className")
+                    return info
+                finally:
+                    await pdf_page.close()
+    except Exception as e:
+        info["aviso_app"] = f"No se pudo renderizar desde {APP_FRONTEND_URL} ({e}); usando plantilla Harvard de la app."
+    finally:
+        await app_page.close()
+
+    # 2) Respaldo exacto con los estilos Harvard oficiales de Curriculum_Screen.jsx y datos de MongoDB
+    esc = lambda v: html_lib.escape(str(v or ""))
+    exp_html = ""
+    for e in cv.get("experiencia") or []:
+        bullets = "".join(
+            f"<li>{esc(line.lstrip('•-* ').strip())}</li>"
+            for line in (e.get("descripcion") or "").splitlines()
+            if line.strip()
+        )
+        exp_html += (
+            f"<div class='harvard-entry'>"
+            f"<div class='harvard-entry-row'><span class='harvard-org'>{esc(e.get('empresa'))}</span>"
+            f"<span class='harvard-loc'>{esc(cv.get('ubicacion'))}</span></div>"
+            f"<div class='harvard-entry-row'><span class='harvard-sub'>{esc(e.get('puesto'))}</span>"
+            f"<span class='harvard-date'>{esc(e.get('periodo'))}</span></div>"
+            + (f"<ul class='harvard-bullets'>{bullets}</ul>" if bullets else "")
+            + "</div>"
+        )
+    edu_html = "".join(
+        f"<div class='harvard-entry'>"
+        f"<div class='harvard-entry-row'><span class='harvard-org'>{esc(ed.get('institucion'))}</span>"
+        f"<span class='harvard-loc'>{esc(cv.get('ubicacion'))}</span></div>"
+        f"<div class='harvard-entry-row'><span class='harvard-sub'>{esc(ed.get('titulo'))}</span>"
+        f"<span class='harvard-date'>{esc(ed.get('periodo'))}</span></div></div>"
+        for ed in (cv.get("educacion") or [])
+    )
+    habs_html = ", ".join(esc(h) for h in (cv.get("habilidades") or []))
+    contacto = " <span class='harvard-sep'>•</span> ".join(
+        esc(x) for x in (cv.get("ubicacion"), cv.get("telefono"), cv.get("email")) if x
+    )
+
+    doc = f"""<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><style>
+@page {{ size: letter portrait; margin: 12mm 15mm; }}
+body {{ margin: 0; padding: 0; background: #fff; color: #000; font-family: "Times New Roman", Times, Georgia, serif; }}
+.harvard-name {{ font-size: 19pt; font-weight: 700; text-transform: uppercase; text-align: center; margin: 0 0 3pt 0; }}
+.harvard-subheading {{ font-size: 11pt; font-style: italic; text-align: center; margin-bottom: 3pt; color: #222; }}
+.harvard-contact {{ font-size: 9.5pt; text-align: center; margin-bottom: 6pt; }}
+.harvard-section {{ margin-top: 7pt; }}
+.harvard-section-title {{ font-size: 11pt; font-weight: 700; text-transform: uppercase; border-bottom: 1pt solid #000; padding-bottom: 1.5pt; margin: 0 0 3.5pt 0; }}
+.harvard-summary, .harvard-skill-line, .harvard-bullets li {{ font-size: 9.5pt; line-height: 1.33; }}
+.harvard-entry {{ margin-bottom: 5pt; }}
+.harvard-entry-row {{ display: flex; justify-content: space-between; font-size: 9.5pt; }}
+.harvard-org, .harvard-loc {{ font-weight: 700; }}
+.harvard-sub, .harvard-date {{ font-style: italic; }}
+.harvard-bullets {{ margin: 2pt 0 0 0; padding-left: 14pt; }}
+</style></head><body>
+<div class="harvard-doc">
+  <h1 class="harvard-name">{esc(cv.get('nombre_completo'))}</h1>
+  <div class="harvard-subheading">{esc(cv.get('titulo_profesional'))}</div>
+  <div class="harvard-contact">{contacto}</div>
+  <section class="harvard-section"><h2 class="harvard-section-title">Resumen Profesional</h2><p class="harvard-summary">{esc(cv.get('resumen'))}</p></section>
+  <section class="harvard-section"><h2 class="harvard-section-title">Educación</h2>{edu_html}</section>
+  <section class="harvard-section"><h2 class="harvard-section-title">Experiencia Laboral</h2>{exp_html}</section>
+  <section class="harvard-section"><h2 class="harvard-section-title">Habilidades e Información Adicional</h2>
+    <p class="harvard-skill-line"><strong>Habilidades Técnicas: </strong>{habs_html}</p></section>
+</div></body></html>"""
+
+    pdf_page = await context.new_page()
+    try:
+        await pdf_page.set_content(doc, wait_until="load")
+        await pdf_page.pdf(path=ruta_pdf, format="Letter", print_background=True)
+    finally:
+        await pdf_page.close()
+    return info
+
+
+async def extraer_campos_formulario_rich(
+    page,
+    root_selector: str = "body",
+    excluir_buscador: bool = True,
+) -> List[Dict[str, Any]]:
+    """
+    Extrae campos interactivos visibles dentro de `root_selector` con su etiqueta/pregunta
+    y opciones, estampando `data-ai-fid` para apuntar con precisión desde Playwright.
+    """
+    return await page.evaluate(
+        """({rootSel, excluirBuscador}) => {
+            const root = document.querySelector(rootSel) || document.body;
+            const norm = (s) => (s || "").replace(/\\s+/g, " ").trim();
+            const esVisible = (el) => {
+                if (!el) return false;
+                if (el.type === "file") {
+                    const st = getComputedStyle(el);
+                    return st.display !== "none" && el.closest(".modal:not(.show)") === null;
+                }
+                const r = el.getBoundingClientRect();
+                return el.offsetParent !== null && r.width > 0 && r.height > 0;
+            };
+
+            const ignora = (el) => {
+                if (!excluirBuscador) return false;
+                const f = el.closest("form");
+                if (f && (/ofertas-trabajo|membresia|alertas-busqueda/i.test(f.action || ""))) return true;
+                if (el.closest("#shareJobModal, #navNotifConfirmBorrarModal, header, nav, footer")) return true;
+                return false;
+            };
+
+            const getLabel = (el) => {
+                if (el.id) {
+                    const lbl = root.querySelector(`label[for="${CSS.escape(el.id)}"]`) || document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+                    if (lbl && norm(lbl.innerText)) return norm(lbl.innerText);
+                }
+                const wrapLbl = el.closest("label");
+                if (wrapLbl && norm(wrapLbl.innerText)) return norm(wrapLbl.innerText);
+                const grp = el.closest(".form-group, .mb-3, .mb-2, .question-card, .field-wrapper, fieldset, div");
+                if (grp) {
+                    const lbl2 = grp.querySelector("label, legend, .question-title, h4, h5, strong");
+                    if (lbl2 && !lbl2.contains(el) && norm(lbl2.innerText)) return norm(lbl2.innerText);
+                }
+                return norm(el.getAttribute("aria-label") || el.placeholder || el.name || el.id);
+            };
+
+            const campos = [];
+            const radiosVistos = new Set();
+            let fidCounter = 1;
+
+            const elems = root.querySelectorAll("input, select, textarea");
+            for (const el of elems) {
+                if (el.disabled || el.readOnly) continue;
+                const tag = el.tagName.toLowerCase();
+                const type = (el.getAttribute("type") || (tag === "select" ? "select" : tag)).toLowerCase();
+                if (["hidden", "submit", "button", "reset", "image"].includes(type)) continue;
+                if (ignora(el) || !esVisible(el)) continue;
+
+                if (type === "radio") {
+                    const rname = el.name || ("radio_" + fidCounter);
+                    if (radiosVistos.has(rname)) continue;
+                    radiosVistos.add(rname);
+                    const grupo = Array.from(root.querySelectorAll(`input[type="radio"][name="${CSS.escape(el.name)}"]`));
+                    const fid = "ai_f_" + (fidCounter++);
+                    const opts = [];
+                    let checkedVal = "";
+                    grupo.forEach((r, idx) => {
+                        r.setAttribute("data-ai-fid", `${fid}__${idx}`);
+                        const rLbl = (r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.innerText)
+                            || r.closest("label")?.innerText
+                            || r.value;
+                        opts.push({ value: r.value, text: norm(rLbl) });
+                        if (r.checked) checkedVal = r.value;
+                    });
+                    const fs = el.closest("fieldset, .question-card, .mb-3, .form-group");
+                    const pregunta = norm(fs?.querySelector("legend, .question-title, label.fw-bold, p")?.innerText) || getLabel(el);
+                    campos.push({
+                        fid,
+                        tag: "input",
+                        type: "radio",
+                        name: el.name || "",
+                        id: el.id || "",
+                        label: pregunta,
+                        placeholder: "",
+                        required: grupo.some(r => r.required),
+                        value: checkedVal,
+                        options: opts,
+                    });
+                    continue;
+                }
+
+                const fid = "ai_f_" + (fidCounter++);
+                el.setAttribute("data-ai-fid", fid);
+                const info = {
+                    fid,
+                    tag,
+                    type,
+                    name: el.name || "",
+                    id: el.id || "",
+                    label: getLabel(el),
+                    placeholder: el.placeholder || "",
+                    required: !!el.required,
+                    value: type === "checkbox" ? !!el.checked : (el.value || ""),
+                    options: [],
+                };
+                if (tag === "select") {
+                    info.options = Array.from(el.options).map(o => ({
+                        value: o.value,
+                        text: norm(o.textContent),
+                    }));
+                }
+                campos.push(info);
+            }
+            return campos;
+        }""",
+        {"rootSel": root_selector, "excluirBuscador": excluir_buscador},
+    )
+
+
+def generar_respuestas_ia_campos(
+    campos: List[Dict[str, Any]],
+    cv: Dict[str, Any],
+    contexto_vacante: Dict[str, Any],
+    solo_vacios: bool = False,
+) -> Dict[str, Dict[str, Any]]:
+    """
+    Envía la lista de campos extra y el currículum real de MongoDB a Ollama para
+    obtener respuestas precisas en JSON.
+    """
+    candidatos_campos = []
+    for c in campos:
+        if c["type"] == "file":
+            continue
+        if _es_campo_salario(c):
+            continue
+        if solo_vacios and c["type"] not in ("checkbox",) and str(c.get("value") or "").strip():
+            continue
+        candidatos_campos.append({
+            "fid": c["fid"],
+            "label": c["label"],
+            "type": c["type"],
+            "name": c["name"],
+            "placeholder": c["placeholder"],
+            "required": c["required"],
+            "valor_actual": c["value"],
+            "options": c.get("options", [])[:25],
+        })
+
+    if not candidatos_campos:
+        return {}
+
+    sys_prompt = (
+        "Eres un asistente experto en postulación laboral que responde campos de formularios de empleo "
+        "en español de forma breve, honesta y estrictamente basada en el CV proporcionado.\n"
+        "Reglas obligatorias:\n"
+        "1. Responde ÚNICAMENTE JSON válido con la estructura: "
+        "{\"respuestas\": [{\"fid\": \"...\", \"valor\": \"...\", \"razon\": \"...\"}]}.\n"
+        "2. Nunca inventes empresas, títulos académicos ni certificaciones inexistentes.\n"
+        "3. Para campos `select` o `radio`, elige SIEMPRE el `value` exacto de una de las `options`.\n"
+        "4. Para `checkbox` de confirmación/veracidad/términos, usa `true`.\n"
+        "5. Para campos numéricos (ej. años de experiencia), devuelve solo el número."
+    )
+    user_prompt = json.dumps(
+        {
+            "vacante": {
+                "titulo": contexto_vacante.get("titulo", ""),
+                "empresa": contexto_vacante.get("empresa", ""),
+                "ubicacion": contexto_vacante.get("ubicacion", ""),
+                "descripcion": (contexto_vacante.get("descripcion") or "")[:900],
+            },
+            "curriculum": formatear_cv_para_ia(cv),
+            "campos_a_responder": candidatos_campos,
+        },
+        ensure_ascii=False,
+    )
+
+    data = llamar_ollama_json(sys_prompt, user_prompt)
+    mapa: Dict[str, Dict[str, Any]] = {}
+    for item in data.get("respuestas") or []:
+        fid = item.get("fid")
+        if fid:
+            mapa[fid] = {
+                "valor": item.get("valor"),
+                "razon": item.get("razon") or "",
+                "modelo": data.get("_modelo_usado") or "",
+            }
+    return mapa
+
+
+async def rellenar_campos_playwright(
+    page,
+    campos: List[Dict[str, Any]],
+    respuestas_ia: Dict[str, Dict[str, Any]],
+    pdf_cv_path: Optional[str] = None,
+    solo_vacios: bool = False,
+) -> List[Dict[str, Any]]:
+    """Aplica las respuestas generadas por la IA en cada control DOM mediante Playwright."""
+    registro: List[Dict[str, Any]] = []
+    for c in campos:
+        fid = c["fid"]
+        tipo = c["type"]
+
+        if _es_campo_salario(c):
+            continue
+
+        if tipo == "file":
+            if pdf_cv_path and os.path.exists(pdf_cv_path):
+                loc = page.locator(f"[data-ai-fid='{fid}']").first
+                await loc.set_input_files(pdf_cv_path)
+                registro.append({
+                    "fid": fid,
+                    "campo": c["label"] or c["name"],
+                    "tipo": "file",
+                    "valor": os.path.basename(pdf_cv_path),
+                    "razon": "PDF exportado del CV principal (estrellita) de la app/MongoDB",
+                    "ok": True,
+                })
+            continue
+
+        if solo_vacios and tipo != "checkbox" and str(c.get("value") or "").strip():
+            continue
+
+        sug = respuestas_ia.get(fid)
+        if not sug:
+            continue
+        val = sug.get("valor")
+        ok = False
+
+        try:
+            if tipo == "radio":
+                opts = c.get("options") or []
+                objetivo_idx = 0
+                val_str = str(val or "").strip().lower()
+                for idx, o in enumerate(opts):
+                    if val_str in (str(o.get("value") or "").lower(), str(o.get("text") or "").lower()):
+                        objetivo_idx = idx
+                        break
+                loc = page.locator(f"[data-ai-fid='{fid}__{objetivo_idx}']").first
+                await loc.check(force=True)
+                ok = True
+            elif tipo == "select":
+                loc = page.locator(f"[data-ai-fid='{fid}']").first
+                val_str = str(val or "").strip()
+                opts = c.get("options") or []
+                elegido = None
+                for o in opts:
+                    if val_str == str(o.get("value")):
+                        elegido = o["value"]
+                        break
+                if elegido is None:
+                    for o in opts:
+                        if val_str.lower() and val_str.lower() in str(o.get("text") or "").lower():
+                            elegido = o["value"]
+                            break
+                if elegido is None:
+                    elegido = next((o["value"] for o in opts if str(o.get("value") or "").strip()), None)
+                if elegido is not None:
+                    await loc.select_option(value=str(elegido))
+                    val = elegido
+                    ok = True
+            elif tipo == "checkbox":
+                loc = page.locator(f"[data-ai-fid='{fid}']").first
+                marcar = str(val).lower() in ("true", "1", "si", "sí", "yes") if not isinstance(val, bool) else val
+                if marcar:
+                    await loc.check(force=True)
+                else:
+                    await loc.uncheck(force=True)
+                ok = True
+            else:
+                val_texto = str(val if val is not None else "").strip()
+                if not val_texto:
+                    continue
+                loc = page.locator(f"[data-ai-fid='{fid}']").first
+                await loc.fill(val_texto)
+                ok = True
+        except Exception as e:
+            registro.append({
+                "fid": fid,
+                "campo": c["label"] or c["name"],
+                "tipo": tipo,
+                "valor": val,
+                "ok": False,
+                "error": str(e),
+            })
+            continue
+
+        registro.append({
+            "fid": fid,
+            "campo": c["label"] or c["name"],
+            "tipo": tipo,
+            "valor": val,
+            "razon": sug.get("razon", ""),
+            "modelo": sug.get("modelo", ""),
+            "ok": ok,
+        })
+    return registro
+
+
+async def _capturar(page, nombre: str, reporte: Dict[str, Any], full_page: bool = False) -> str:
+    os.makedirs(SCREENSHOTS_DIR, exist_ok=True)
+    ruta = os.path.join(SCREENSHOTS_DIR, nombre)
+    await page.screenshot(path=ruta, full_page=full_page)
+    reporte["capturas"].append(ruta)
+    return ruta
+
+
+async def asegurar_sesion_trabajosdiarios(context, page, headless: bool) -> Tuple[bool, str]:
+    """Comprueba si la sesión de TrabajosDiarios sigue viva o autentica con Prueba_registrar_usuario."""
+    await page.goto(f"{TRABAJOSDIARIOS_BASE}/candidatos/dashboard", wait_until="domcontentloaded", timeout=25000)
+    await page.wait_for_timeout(1200)
+    bloqueo = await pru.detectar_bloqueo_antibot(page)
+    if bloqueo:
+        return False, f"Bloqueo antibot detectado: {bloqueo}"
+
+    necesita_login = await page.locator("#email:visible").count() > 0 and await page.locator("#password:visible").count() > 0
+    if not necesita_login and "/candidatos/dashboard" in page.url:
+        return True, page.url
+
+    print("🔐 Sesión no activa; ejecutando autenticación automática vía Prueba_registrar_usuario...")
+    res = await pru.registrar_o_autenticar_usuario(
+        email=pru.DEFAULT_EMAIL,
+        password=pru.DEFAULT_PASSWORD,
+        headless=headless,
+        storage_state_path=pru.STORAGE_STATE_PATH,
+    )
+    if not res.get("correo_validado"):
+        return False, f"No se pudo autenticar: {res.get('estado')} - {res.get('detalle')}"
+
+    # Recargar cookies nuevas en este contexto
+    with open(pru.STORAGE_STATE_PATH, "r", encoding="utf-8") as f:
+        state = json.load(f)
+    if state.get("cookies"):
+        await context.add_cookies(state["cookies"])
+
+    await page.goto(f"{TRABAJOSDIARIOS_BASE}/candidatos/dashboard", wait_until="domcontentloaded", timeout=25000)
+    await page.wait_for_timeout(1200)
+    return True, page.url
+
+
+async def auditar_perfil_candidato_ia(
+    page,
+    cv: Dict[str, Any],
+    actualizar_perfil: bool,
+    reporte: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    Inspecciona el formulario de Datos Personales en `/candidatos/perfil`, detecta campos vacíos
+    o extra y los completa con Ollama + CV de MongoDB (solo guarda si `actualizar_perfil=True`).
+    """
+    await page.goto(f"{TRABAJOSDIARIOS_BASE}/candidatos/perfil", wait_until="domcontentloaded", timeout=25000)
+    await page.wait_for_timeout(1200)
+    bloqueo = await pru.detectar_bloqueo_antibot(page)
+    if bloqueo:
+        return {"bloqueado": bloqueo}
+
+    btn_modal = page.locator("button[data-bs-target='#datosPersonalesModal'], button[data-target='#datosPersonalesModal']").first
+    if await btn_modal.count() > 0:
+        await btn_modal.click()
+        await page.wait_for_timeout(800)
+
+    campos = await extraer_campos_formulario_rich(page, "#datosPersonalesModal", excluir_buscador=False)
+    vacios = [
+        c for c in campos
+        if c["type"] not in ("checkbox", "file")
+        and not _es_campo_salario(c)
+        and not str(c.get("value") or "").strip()
+    ]
+
+    respuestas_ia = {}
+    rellenos = []
+    if vacios:
+        respuestas_ia = generar_respuestas_ia_campos(
+            campos=campos,
+            cv=cv,
+            contexto_vacante={"titulo": "Perfil profesional del candidato", "empresa": "TrabajosDiarios", "descripcion": "Completar datos del perfil"},
+            solo_vacios=True,
+        )
+        rellenos = await rellenar_campos_playwright(page, campos, respuestas_ia, solo_vacios=True)
+
+    await _capturar(page, "apply_02_perfil_datos_ia.png", reporte)
+
+    guardado = False
+    if actualizar_perfil and rellenos:
+        save_btn = page.locator("#datosPersonalesModal button[type='submit']:visible, #datosPersonalesModal button:has-text('Guardar'):visible").first
+        if await save_btn.count() > 0:
+            await save_btn.click()
+            await page.wait_for_timeout(2000)
+            guardado = True
+
+    return {
+        "total_campos_modal": len(campos),
+        "pretension_salarial_dejada_por_defecto": True,
+        "campos_vacios_detectados": [c["label"] or c["name"] for c in vacios],
+        "rellenos_ia": rellenos,
+        "guardado_en_portal": guardado,
+    }
+
+
+def _extraer_id_oferta_url(url: Optional[str]) -> str:
+    """Extrae el ID numérico de oferta desde una URL de TrabajosDiarios."""
+    if not url:
+        return ""
+    m = re.search(r"/(?:trabajo|postular)(?:/postular)?/(\d+)", str(url))
+    if m:
+        return m.group(1)
+    m2 = re.search(r"/(\d+)(?:/|$|\?)", str(url))
+    return m2.group(1) if m2 else ""
+
+
+_INDICE_JSON_CACHE: Dict[str, Dict[str, Any]] = {}
+
+
+def _normalizar_texto_clave(texto: Optional[str]) -> str:
+    return re.sub(r"\s+", " ", str(texto or "").strip().lower())
+
+
+def _obtener_indice_vacantes_json(ruta_json: str = DEFAULT_VACANTES_JSON) -> Dict[str, Any]:
+    """
+    Mantiene en memoria el índice O(1) de `vacantes_trabajosdiarios.json`,
+    recargándolo únicamente cuando cambia la fecha de modificación (`mtime`) del archivo.
+    """
+    vacio = {"mtime": None, "vacantes": [], "by_id": {}, "by_url": {}, "by_puesto": {}}
+    if not ruta_json or not os.path.exists(ruta_json):
+        return vacio
+
+    ruta_real = os.path.realpath(ruta_json)
+    try:
+        mtime = os.path.getmtime(ruta_real)
+    except OSError:
+        return vacio
+
+    cached = _INDICE_JSON_CACHE.get(ruta_real)
+    if cached and cached.get("mtime") == mtime:
+        return cached
+
+    vacantes: List[Dict[str, Any]] = []
+    try:
+        with open(ruta_real, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            vacantes = data.get("vacantes") or []
+        elif isinstance(data, list):
+            vacantes = data
+    except Exception as e:
+        print(f"⚠ No se pudo leer JSON de vacantes {ruta_real}: {e}")
+        return vacio
+
+    by_id: Dict[str, Dict[str, Any]] = {}
+    by_url: Dict[str, Dict[str, Any]] = {}
+    by_puesto: Dict[str, List[Dict[str, Any]]] = {}
+
+    for v in vacantes:
+        vid = str(v.get("id_oferta") or _extraer_id_oferta_url(v.get("url_oferta"))).strip()
+        if vid:
+            by_id.setdefault(vid, v)
+        for key in ("url_oferta", "url_postular"):
+            u = str(v.get(key) or "").strip().rstrip("/")
+            if u:
+                by_url.setdefault(u, v)
+        vp = _normalizar_texto_clave(v.get("puesto"))
+        if vp:
+            by_puesto.setdefault(vp, []).append(v)
+
+    nuevo = {
+        "mtime": mtime,
+        "vacantes": vacantes,
+        "by_id": by_id,
+        "by_url": by_url,
+        "by_puesto": by_puesto,
+    }
+    _INDICE_JSON_CACHE[ruta_real] = nuevo
+    return nuevo
+
+
+def cargar_vacantes_json(ruta_json: str = DEFAULT_VACANTES_JSON) -> List[Dict[str, Any]]:
+    """Devuelve las vacantes desde caché en memoria (actualizada solo si cambia el archivo)."""
+    return _obtener_indice_vacantes_json(ruta_json)["vacantes"]
+
+
+def resolver_vacante_desde_json(
+    ruta_json: str = DEFAULT_VACANTES_JSON,
+    id_oferta: Optional[str] = None,
+    url_vacante: Optional[str] = None,
+    puesto: Optional[str] = None,
+    empresa: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Busca en O(1) una vacante en `vacantes_trabajosdiarios.json` por ID, URL o puesto/empresa."""
+    indice = _obtener_indice_vacantes_json(ruta_json)
+    if not indice["vacantes"]:
+        return None
+
+    objetivo_id = str(id_oferta or "").strip() or _extraer_id_oferta_url(url_vacante)
+    if objetivo_id and objetivo_id in indice["by_id"]:
+        return indice["by_id"][objetivo_id]
+
+    url_norm = str(url_vacante or "").strip().rstrip("/")
+    if url_norm and url_norm in indice["by_url"]:
+        return indice["by_url"][url_norm]
+
+    puesto_norm = _normalizar_texto_clave(puesto)
+    if puesto_norm and puesto_norm in indice["by_puesto"]:
+        emp_norm = _normalizar_texto_clave(empresa)
+        for v in indice["by_puesto"][puesto_norm]:
+            ve = _normalizar_texto_clave(v.get("empresa"))
+            if not emp_norm or emp_norm in ve or ve in emp_norm:
+                return v
+    return None
+
+
+def elegir_vacante_desde_json_ia(
+    vacantes_json: List[Dict[str, Any]],
+    cv: Dict[str, Any],
+    busqueda: Optional[str] = None,
+    ids_excluidos: Optional[set] = None,
+) -> Tuple[int, Optional[Dict[str, Any]]]:
+    """Selecciona con Ollama la vacante más afín directamente desde el JSON raspado."""
+    excluidos = set(str(x) for x in (ids_excluidos or set()))
+    disponibles = [
+        v for v in vacantes_json
+        if (v.get("url_oferta") or v.get("url_postular"))
+        and str(v.get("id_oferta") or _extraer_id_oferta_url(v.get("url_oferta"))) not in excluidos
+    ]
+    if not disponibles:
+        return 0, None
+
+    termino = (busqueda or "").strip().lower()
+    if termino:
+        coincidentes = [
+            v for v in disponibles
+            if termino in " ".join([
+                str(v.get("puesto") or ""),
+                str(v.get("empresa") or ""),
+                str(v.get("resumen_corto") or ""),
+                str(v.get("descripcion") or ""),
+                str(v.get("ubicacion") or ""),
+            ]).lower()
+        ]
+        if coincidentes:
+            disponibles = coincidentes
+
+    else:
+        tokens_cv = {
+            t for t in re.findall(r"[a-záéíóúñ]{4,}", " ".join([
+                str(cv.get("titulo_profesional") or ""),
+                " ".join(str(h) for h in (cv.get("habilidades") or [])),
+            ]).lower())
+        }
+        if tokens_cv:
+            disponibles.sort(
+                key=lambda v: sum(
+                    1 for t in tokens_cv
+                    if t in f"{v.get('puesto', '')} {v.get('resumen_corto', '')} {v.get('descripcion', '')}".lower()
+                ),
+                reverse=True,
+            )
+
+    muestra = disponibles[:20]
+    sys_prompt = (
+        "Eres un selector de empleo IA. Elige la vacante del catálogo JSON con mayor afinidad para el CV.\n"
+        "Responde ÚNICAMENTE JSON: {\"indice\": <0-N>, \"afinidad_pct\": <0-100>, \"motivo\": \"...\"}."
+    )
+    user_prompt = json.dumps(
+        {
+            "cv_candidato": {
+                "titulo": cv.get("titulo_profesional"),
+                "ubicacion": cv.get("ubicacion"),
+                "habilidades": cv.get("habilidades"),
+                "resumen": cv.get("resumen"),
+            },
+            "vacantes": [
+                {
+                    "indice": i,
+                    "id_oferta": str(v.get("id_oferta") or ""),
+                    "puesto": v.get("puesto") or "",
+                    "empresa": v.get("empresa") or "",
+                    "ubicacion": v.get("ubicacion") or "",
+                    "resumen": (v.get("resumen_corto") or v.get("descripcion") or "")[:220],
+                }
+                for i, v in enumerate(muestra)
+            ],
+        },
+        ensure_ascii=False,
+    )
+    ranking = llamar_ollama_json(sys_prompt, user_prompt)
+    idx = ranking.get("indice")
+    if not isinstance(idx, int) or idx < 0 or idx >= len(muestra):
+        idx = 0
+
+    sel = muestra[idx]
+    vid = str(sel.get("id_oferta") or _extraer_id_oferta_url(sel.get("url_oferta")))
+    return len(disponibles), {
+        "id": vid,
+        "puesto": sel.get("puesto") or "",
+        "empresa": sel.get("empresa") or "",
+        "href": sel.get("url_oferta") or sel.get("url_postular") or "",
+        "url_oferta": sel.get("url_oferta") or "",
+        "url_postular": sel.get("url_postular") or "",
+        "resumen_tarjeta": f"{sel.get('puesto', '')} - {sel.get('empresa', '')} ({sel.get('ubicacion', '')})".strip(),
+        "descripcion_json": sel.get("resumen_corto") or sel.get("descripcion") or "",
+        "afinidad_pct": ranking.get("afinidad_pct"),
+        "motivo_ia": ranking.get("motivo") or "Seleccionada desde vacantes_trabajosdiarios.json",
+        "modelo_ia": ranking.get("_modelo_usado") or "",
+        "origen": "vacantes_trabajosdiarios.json",
+    }
+
+
+async def obtener_vacantes_ya_postuladas(page) -> set:
+    """Obtiene los IDs de vacantes a las que el candidato ya se postuló en `/candidatos/postulaciones`."""
+    try:
+        await page.goto(f"{TRABAJOSDIARIOS_BASE}/candidatos/postulaciones", wait_until="domcontentloaded", timeout=20000)
+        await page.wait_for_timeout(800)
+        ids = await page.evaluate(
+            """() => {
+                const res = [];
+                document.querySelectorAll("a[href*='/trabajo/']").forEach(a => {
+                    const m = (a.href || "").match(/\\/trabajo\\/(\\d+)\\//);
+                    if (m) res.push(m[1]);
+                });
+                return res;
+            }"""
+        )
+        return set(ids or [])
+    except Exception:
+        return set()
+
+
+async def buscar_y_elegir_vacante_ia(
+    page,
+    cv: Dict[str, Any],
+    busqueda: Optional[str],
+    reporte: Dict[str, Any],
+    ids_excluidos: Optional[set] = None,
+) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]], str]:
+    """Busca ofertas en `/ofertas-trabajo` y usa Ollama para seleccionar la de mejor encaje."""
+    excluidos = set(ids_excluidos or set())
+    await page.goto(f"{TRABAJOSDIARIOS_BASE}/ofertas-trabajo", wait_until="domcontentloaded", timeout=25000)
+    await page.wait_for_timeout(1000)
+    bloqueo = await pru.detectar_bloqueo_antibot(page)
+    if bloqueo:
+        return [], None, bloqueo
+
+    termino = (busqueda or "").strip()
+    if not termino:
+        titulo_low = (cv.get("titulo_profesional") or "").lower()
+        if "desarrollador" in titulo_low or "full-stack" in titulo_low:
+            termino = "programador"
+        elif "sistemas" in titulo_low or "redes" in titulo_low:
+            termino = "sistemas"
+        else:
+            termino = "tecnología"
+
+    buscador = page.locator("form[action*='ofertas-trabajo'] input[name='key']:visible").first
+    if await buscador.count() > 0 and termino:
+        await buscador.fill(termino)
+        await buscador.press("Enter")
+        await page.wait_for_timeout(2000)
+
+    await _capturar(page, "apply_03_busqueda_vacantes.png", reporte)
+
+    vacantes = await page.evaluate(
+        """() => {
+            const seen = new Set();
+            const out = [];
+            document.querySelectorAll("a[href*='/trabajo/']").forEach(a => {
+                const href = a.href || "";
+                if (href.includes("/postular/") || seen.has(href)) return;
+                seen.add(href);
+                const m = href.match(/\\/trabajo\\/(\\d+)\\//);
+                const id = m ? m[1] : "";
+                const card = a.closest("article, .card, li, div") || a;
+                const txt = (a.innerText || card.innerText || "").replace(/\\s+/g, " ").trim();
+                if (!txt || txt.length < 8) return;
+                out.push({ id, href, resumen_tarjeta: txt.slice(0, 260) });
+            });
+            return out.slice(0, 15);
+        }"""
+    )
+
+    if excluidos:
+        filtradas = [v for v in vacantes if v.get("id") not in excluidos]
+        if filtradas:
+            vacantes = filtradas
+
+    if not vacantes:
+        return [], None, ""
+
+    sys_prompt = (
+        "Eres un selector de empleo IA. Elige la vacante con mayor afinidad para el CV.\n"
+        "Responde ÚNICAMENTE JSON: {\"indice\": <0-N>, \"afinidad_pct\": <0-100>, \"motivo\": \"...\"}."
+    )
+    user_prompt = json.dumps(
+        {
+            "cv_candidato": {
+                "titulo": cv.get("titulo_profesional"),
+                "ubicacion": cv.get("ubicacion"),
+                "habilidades": cv.get("habilidades"),
+                "resumen": cv.get("resumen"),
+            },
+            "vacantes": [
+                {"indice": i, "id": v["id"], "resumen": v["resumen_tarjeta"]}
+                for i, v in enumerate(vacantes)
+            ],
+        },
+        ensure_ascii=False,
+    )
+    ranking = llamar_ollama_json(sys_prompt, user_prompt)
+    idx = ranking.get("indice")
+    if not isinstance(idx, int) or idx < 0 or idx >= len(vacantes):
+        idx = 0
+    elegida = dict(vacantes[idx])
+    elegida["afinidad_pct"] = ranking.get("afinidad_pct")
+    elegida["motivo_ia"] = ranking.get("motivo") or ""
+    elegida["modelo_ia"] = ranking.get("_modelo_usado") or ""
+    return vacantes, elegida, ""
+
+
+async def procesar_postulacion_vacante(
+    context,
+    page,
+    vacante_url: str,
+    cv: Dict[str, Any],
+    pdf_cv_path: str,
+    enviar: bool,
+    reporte: Dict[str, Any],
+    url_postular_json: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Abre la vacante, detecta si pide campos extra, rellena con IA y prepara/envía la postulación."""
+    await page.goto(vacante_url, wait_until="domcontentloaded", timeout=25000)
+    await page.wait_for_timeout(1200)
+    bloqueo = await pru.detectar_bloqueo_antibot(page)
+    if bloqueo:
+        return {"estado": "bloqueado_antibot", "detalle": bloqueo}
+
+    info_vac = await page.evaluate(
+        """() => ({
+            url: location.href,
+            titulo: (document.querySelector("h1")?.innerText || document.title || "").trim(),
+            descripcion: (document.body?.innerText || "").slice(0, 1800)
+        })"""
+    )
+
+    btn_sel = (
+        "a[href*='/trabajo/postular/']:visible, "
+        "a[href*='/candidatos/postular/']:visible, "
+        "button:has-text('Postular'):visible, "
+        "a:has-text('Postularme'):visible, "
+        "a:has-text('Aplicar'):visible, "
+        "button:has-text('Aplicar'):visible"
+    )
+    btn_loc = page.locator(btn_sel).first
+    btn_info = None
+    if await btn_loc.count() > 0:
+        btn_info = await btn_loc.evaluate(
+            "el => ({tag: el.tagName, text: (el.innerText||'').trim(), href: el.getAttribute('href') || ''})"
+        )
+        # Resaltar visualmente el botón elegido en la captura
+        await btn_loc.evaluate("el => { el.style.boxShadow = '0 0 0 4px #f59e0b'; el.style.outline = '3px solid #b45309'; }")
+
+    await _capturar(page, "apply_04_vacante_pre_envio.png", reporte)
+
+    # Revisar si la propia página ya contiene un formulario de postulación con campos extra
+    campos_inline = await extraer_campos_formulario_rich(page, "main, body", excluir_buscador=True)
+    if campos_inline:
+        respuestas = generar_respuestas_ia_campos(campos_inline, cv, info_vac)
+        rellenos = await rellenar_campos_playwright(page, campos_inline, respuestas, pdf_cv_path=pdf_cv_path)
+        await _capturar(page, "apply_05_campos_extra_rellenos_pre_envio.png", reporte)
+        enviado = False
+        if enviar:
+            submit = page.locator("main form button[type='submit']:visible, form button[type='submit']:visible").first
+            if await submit.count() > 0:
+                await submit.click()
+                await page.wait_for_timeout(2500)
+                await _capturar(page, "apply_06_confirmacion_envio.png", reporte)
+                enviado = True
+        return {
+            "vacante_url": page.url,
+            "titulo": info_vac["titulo"],
+            "modo": "formulario_en_pagina",
+            "campos_extra_rellenos": rellenos,
+            "enviado": enviado,
+        }
+
+    href_btn = (btn_info or {}).get("href") or url_postular_json or ""
+    es_1click_get = bool(re.search(r"/(?:trabajo|candidatos)/postular/\d+", href_btn))
+
+    # IMPORTANTE: En TrabajosDiarios, GET /trabajo/postular/{id} dispara la postulación directa en servidor
+    # cuando no hay cuestionario intermedio. Sin --enviar nos detenemos justo antes de pulsar ese enlace.
+    if es_1click_get and not enviar:
+        return {
+            "vacante_url": info_vac["url"],
+            "titulo": info_vac["titulo"],
+            "modo": "postulacion_1click_trabajosdiarios",
+            "boton_detectado": btn_info or {"tag": "JSON", "text": "url_postular", "href": href_btn},
+            "url_postular_json": url_postular_json or "",
+            "enviado": False,
+            "motivo_pausa": "Detenido justo antes de pulsar el botón de envío real (usa --enviar para postular).",
+        }
+
+    if await btn_loc.count() > 0 or (enviar and url_postular_json):
+        if await btn_loc.count() > 0:
+            await btn_loc.click()
+        else:
+            await page.goto(url_postular_json, wait_until="domcontentloaded", timeout=25000)
+        await page.wait_for_timeout(2500)
+        bloqueo2 = await pru.detectar_bloqueo_antibot(page)
+        if bloqueo2:
+            return {"estado": "bloqueado_antibot", "detalle": bloqueo2}
+
+        if "/trabajo-postular-exito/" in page.url:
+            await _capturar(page, "apply_06_confirmacion_envio.png", reporte)
+            return {
+                "vacante_url": info_vac["url"],
+                "titulo": info_vac["titulo"],
+                "modo": "postulacion_directa_completada",
+                "url_confirmacion": page.url,
+                "enviado": True,
+            }
+
+        # Si el botón abrió un paso intermedio (preguntas extra, /candidatos/cv o formulario externo)
+        campos_post_click = await extraer_campos_formulario_rich(page, "body", excluir_buscador=True)
+        if campos_post_click:
+            respuestas = generar_respuestas_ia_campos(campos_post_click, cv, info_vac)
+            rellenos = await rellenar_campos_playwright(
+                page, campos_post_click, respuestas, pdf_cv_path=pdf_cv_path
+            )
+            await _capturar(page, "apply_05_campos_extra_rellenos_pre_envio.png", reporte)
+            enviado = False
+            if enviar:
+                submit = page.locator("form button[type='submit']:visible, button:has-text('Enviar'):visible").first
+                if await submit.count() > 0:
+                    await submit.click()
+                    await page.wait_for_timeout(2500)
+                    await _capturar(page, "apply_06_confirmacion_envio.png", reporte)
+                    enviado = True
+            return {
+                "vacante_url": info_vac["url"],
+                "url_formulario": page.url,
+                "titulo": info_vac["titulo"],
+                "modo": "campos_extra_post_click",
+                "campos_extra_rellenos": rellenos,
+                "enviado": enviado,
+            }
+
+    return {
+        "vacante_url": page.url,
+        "titulo": info_vac["titulo"],
+        "modo": "sin_accion_adicional",
+        "boton_detectado": btn_info,
+        "enviado": False,
+    }
+
+
+async def probar_formulario_preguntas_extra_ia(
+    context,
+    cv: Dict[str, Any],
+    contexto_vacante: Dict[str, Any],
+    pdf_cv_path: str,
+    reporte: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    Verifica end-to-end en Playwright el motor de extracción + Ollama + rellenado DOM
+    sobre un formulario completo de preguntas adicionales de vacante (inputs de texto,
+    número, select, radio, checkbox, textarea y archivo PDF del CV) antes del envío.
+    """
+    import html as html_lib
+
+    titulo_v = html_lib.escape(contexto_vacante.get("titulo") or "Desarrollador / Sistemas")
+    html_form = f"""<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<title>Cuestionario adicional de postulación | Demo de verificación IA</title>
+<style>
+body {{ font-family: Arial, sans-serif; background: #f3f6fb; margin: 0; padding: 28px; color: #1e293b; }}
+.card {{ max-width: 760px; margin: 0 auto; background: #fff; border-radius: 12px; padding: 24px 28px; box-shadow: 0 4px 18px rgba(15,23,42,.08); border: 1px solid #e2e8f0; }}
+.badge {{ display: inline-block; background: #dbeafe; color: #1d4ed8; font-size: 12px; font-weight: bold; padding: 4px 10px; border-radius: 999px; margin-bottom: 10px; }}
+h1 {{ font-size: 20px; margin: 0 0 6px 0; }}
+.sub {{ color: #64748b; font-size: 13px; margin-bottom: 18px; }}
+.mb-3 {{ margin-bottom: 14px; }}
+label.title {{ display: block; font-weight: 600; font-size: 13px; margin-bottom: 5px; }}
+input[type='text'], input[type='number'], select, textarea {{ width: 100%; padding: 9px 11px; border: 1px solid #cbd5e1; border-radius: 8px; box-sizing: border-box; font-size: 13px; }}
+.btn-submit {{ background: #e11d48; color: #fff; border: 0; border-radius: 8px; padding: 12px 22px; font-size: 14px; font-weight: bold; cursor: pointer; margin-top: 8px; }}
+</style></head><body>
+<div class="card">
+  <span class="badge">Preguntas adicionales de la vacante</span>
+  <h1>Postulación: {titulo_v}</h1>
+  <div class="sub">El reclutador requiere información complementaria generada desde tu CV antes de enviar tu solicitud.</div>
+  <form id="formPreguntasExtra">
+    <div class="mb-3">
+      <label class="title" for="q_anios">¿Cuántos años de experiencia laboral tienes en desarrollo de software o TI?</label>
+      <input type="number" id="q_anios" name="anios_experiencia" required placeholder="Ingresa tus años de experiencia" />
+    </div>
+    <div class="mb-3">
+      <label class="title" for="q_modalidad">Disponibilidad de incorporación</label>
+      <select id="q_modalidad" name="disponibilidad" required>
+        <option value="">Selecciona una opción...</option>
+        <option value="inmediata">Inmediata</option>
+        <option value="15_dias">En 15 días</option>
+        <option value="30_dias">En 30 días</option>
+      </select>
+    </div>
+    <div class="mb-3">
+      <fieldset style="border:0;padding:0;margin:0;">
+        <legend class="title">¿Posees experiencia administrando sistemas Linux y redes empresariales?</legend>
+        <label><input type="radio" name="exp_linux_redes" value="si" /> Sí, comprobable en mi CV</label> &nbsp;&nbsp;
+        <label><input type="radio" name="exp_linux_redes" value="no" /> No tengo experiencia previa</label>
+      </fieldset>
+    </div>
+    <div class="mb-3">
+      <label class="title" for="q_resumen">Resume brevemente tecnologías o proyectos de tu CV relevantes para este puesto</label>
+      <textarea id="q_resumen" name="resumen_ajuste" rows="3" required></textarea>
+    </div>
+    <div class="mb-3">
+      <label class="title" for="q_cv_pdf">Adjuntar currículum en formato PDF</label>
+      <input type="file" id="q_cv_pdf" name="cv_pdf" accept=".pdf" />
+    </div>
+    <div class="mb-3">
+      <label><input type="checkbox" id="q_veridica" name="declaracion_veridica" /> Confirmo que los datos proporcionados provienen de mi perfil real.</label>
+    </div>
+    <button type="submit" class="btn-submit">Enviar postulación</button>
+  </form>
+</div></body></html>"""
+
+    test_page = await context.new_page()
+    try:
+        await test_page.set_content(html_form, wait_until="load")
+        campos = await extraer_campos_formulario_rich(test_page, "#formPreguntasExtra", excluir_buscador=False)
+        respuestas = generar_respuestas_ia_campos(campos, cv, contexto_vacante)
+        rellenos = await rellenar_campos_playwright(
+            test_page, campos, respuestas, pdf_cv_path=pdf_cv_path
+        )
+        await test_page.wait_for_timeout(300)
+        await _capturar(test_page, "apply_05_preguntas_extra_ia_pre_envio.png", reporte, full_page=True)
+        return {
+            "total_campos_detectados": len(campos),
+            "campos_rellenos_por_ia": rellenos,
+            "captura_pre_envio": os.path.join(SCREENSHOTS_DIR, "apply_05_preguntas_extra_ia_pre_envio.png"),
+        }
+    finally:
+        await test_page.close()
+
+
+async def ejecutar_aplicacion_vacantes(
+    headless: bool = False,
+    busqueda: Optional[str] = None,
+    url_vacante: Optional[str] = None,
+    enviar: bool = False,
+    actualizar_perfil: bool = False,
+    test_campos_extra: bool = False,
+    excluir_ids: Optional[List[str]] = None,
+    json_vacantes: Optional[str] = DEFAULT_VACANTES_JSON,
+    id_oferta: Optional[str] = None,
+    puesto: Optional[str] = None,
+    empresa: Optional[str] = None,
+    usar_json: bool = True,
+    rapido: bool = False,
+) -> Dict[str, Any]:
+    from playwright.async_api import async_playwright
+
+    cv = pru.cargar_perfil_cv(pru.DEFAULT_EMAIL)
+    reporte: Dict[str, Any] = {
+        "candidato": cv.get("nombre_completo"),
+        "email": cv.get("email"),
+        "modo_envio_real": enviar,
+        "modo_rapido": rapido,
+        "capturas": [],
+        "perfil_auditoria": {},
+        "vacantes_encontradas": 0,
+        "vacante_elegida": None,
+        "resultado_postulacion": {},
+        "prueba_formulario_preguntas_extra": None,
+    }
+
+    pdf_cv_path = os.path.join(SCREENSHOTS_DIR, "cv_app_principal.pdf")
+    ruta_json = json_vacantes or DEFAULT_VACANTES_JSON
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=headless)
+        ctx_kwargs: Dict[str, Any] = {"viewport": {"width": 1280, "height": 900}}
+        if os.path.exists(pru.STORAGE_STATE_PATH):
+            ctx_kwargs["storage_state"] = pru.STORAGE_STATE_PATH
+        context = await browser.new_context(**ctx_kwargs)
+        page = await context.new_page()
+
+        try:
+            if rapido and os.path.exists(pdf_cv_path):
+                reporte["cv_principal_mongo"] = {
+                    "cv_id": cv.get("cv_id"),
+                    "cv_nombre": cv.get("cv_nombre"),
+                    "principal": cv.get("principal", False),
+                    "formato": cv.get("formato", "harvard"),
+                    "origen_pdf": "reutilizado_cv_app_principal",
+                    "ruta_pdf": pdf_cv_path,
+                }
+            else:
+                info_cv_pdf = await exportar_cv_principal_app_pdf(context, cv, pdf_cv_path, reporte)
+                reporte["cv_principal_mongo"] = info_cv_pdf
+            reporte["pdf_cv_generado"] = pdf_cv_path
+
+            ok, detail = await asegurar_sesion_trabajosdiarios(context, page, headless=headless)
+            if not ok:
+                reporte["estado"] = "error_autenticacion"
+                reporte["detalle"] = detail
+                return reporte
+
+            # Cerrar modal de bienvenida del dashboard si aparece
+            cerrar_modal = page.locator(".modal.show button[data-bs-dismiss='modal']:visible, .modal.show button.btn-close:visible").first
+            if await cerrar_modal.count() > 0:
+                await cerrar_modal.click()
+                await page.wait_for_timeout(400)
+            if not rapido:
+                await _capturar(page, "apply_01_dashboard.png", reporte)
+                # Auditar campos extra en /candidatos/perfil con Ollama + CV (sin modificar pretensión salarial)
+                reporte["perfil_auditoria"] = await auditar_perfil_candidato_ia(
+                    page, cv, actualizar_perfil=actualizar_perfil, reporte=reporte
+                )
+
+            # Vincular exclusivamente con backend/Scrap/vacantes_trabajosdiarios.json
+            elegida = None
+            match_json = None
+            solicitada_explicita = bool(id_oferta or url_vacante or puesto)
+
+            if not usar_json or not os.path.exists(ruta_json):
+                reporte["estado"] = "no_disponible"
+                reporte["detalle"] = f"Solo se permite usar vacantes del catálogo JSON: {ruta_json}"
+                return reporte
+
+            if solicitada_explicita:
+                match_json = resolver_vacante_desde_json(
+                    ruta_json=ruta_json,
+                    id_oferta=id_oferta,
+                    url_vacante=url_vacante,
+                    puesto=puesto,
+                    empresa=empresa,
+                )
+                if not match_json or not (match_json.get("url_oferta") or match_json.get("url_postular")):
+                    reporte["estado"] = "no_disponible"
+                    reporte["detalle"] = (
+                        "Por el momento la postulación automática solo está disponible para vacantes "
+                        "incluidas en backend/Scrap/vacantes_trabajosdiarios.json."
+                    )
+                    return reporte
+
+                vid = str(match_json.get("id_oferta") or _extraer_id_oferta_url(match_json.get("url_oferta")))
+                elegida = {
+                    "id": vid,
+                    "puesto": match_json.get("puesto") or puesto or "",
+                    "empresa": match_json.get("empresa") or empresa or "",
+                    "href": match_json.get("url_oferta") or match_json.get("url_postular"),
+                    "url_oferta": match_json.get("url_oferta") or "",
+                    "url_postular": match_json.get("url_postular") or "",
+                    "resumen_tarjeta": f"{match_json.get('puesto', '')} - {match_json.get('empresa', '')} ({match_json.get('ubicacion', '')})".strip(),
+                    "motivo_ia": "Vinculada directamente desde backend/Scrap/vacantes_trabajosdiarios.json",
+                    "origen": "vacantes_trabajosdiarios.json",
+                }
+                reporte["vacantes_encontradas"] = 1
+            else:
+                ya_postuladas = await obtener_vacantes_ya_postuladas(page)
+                ya_postuladas.update(str(x) for x in (excluir_ids or []) if str(x).strip())
+                reporte["vacantes_excluidas_ya_postuladas"] = sorted(ya_postuladas)
+
+                vacantes_json = cargar_vacantes_json(ruta_json)
+                if not vacantes_json:
+                    reporte["estado"] = "no_disponible"
+                    reporte["detalle"] = "El catálogo vacantes_trabajosdiarios.json no contiene vacantes disponibles."
+                    return reporte
+
+                total_json, elegida = elegir_vacante_desde_json_ia(
+                    vacantes_json, cv, busqueda=busqueda, ids_excluidos=ya_postuladas
+                )
+                reporte["vacantes_encontradas"] = total_json
+
+            if not elegida:
+                reporte["estado"] = "sin_vacantes"
+                return reporte
+
+            reporte["vacante_elegida"] = elegida
+            reporte["resultado_postulacion"] = await procesar_postulacion_vacante(
+                context=context,
+                page=page,
+                vacante_url=elegida["href"],
+                cv=cv,
+                pdf_cv_path=pdf_cv_path,
+                enviar=enviar,
+                reporte=reporte,
+                url_postular_json=elegida.get("url_postular") or None,
+            )
+
+            if test_campos_extra:
+                titulo_real = reporte["resultado_postulacion"].get("titulo") or elegida.get("resumen_tarjeta", "")[:80] or "Vacante TI"
+                desc_real = await page.evaluate("() => (document.body?.innerText || '').replace(/\\s+/g, ' ').slice(0, 1100)")
+                contexto_test = {
+                    "titulo": titulo_real,
+                    "empresa": "TrabajosDiarios",
+                    "descripcion": desc_real or elegida.get("resumen_tarjeta", "") or titulo_real,
+                }
+                reporte["prueba_formulario_preguntas_extra"] = await probar_formulario_preguntas_extra_ia(
+                    context=context,
+                    cv=cv,
+                    contexto_vacante=contexto_test,
+                    pdf_cv_path=pdf_cv_path,
+                    reporte=reporte,
+                )
+
+            await pru._guardar_storage_state(context, pru.STORAGE_STATE_PATH)
+            reporte["estado"] = "completado"
+            return reporte
+        finally:
+            await browser.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Postulación automática a vacantes en TrabajosDiarios con rellenado IA desde el CV."
+    )
+    parser.add_argument("--headless", action="store_true", help="Ejecutar navegador sin ventana visible.")
+    parser.add_argument("--busqueda", help="Palabra clave para buscar/filtrar vacantes.")
+    parser.add_argument("--url-vacante", help="URL directa de una vacante específica.")
+    parser.add_argument("--id-oferta", help="ID de oferta en backend/Scrap/vacantes_trabajosdiarios.json.")
+    parser.add_argument("--puesto", help="Nombre del puesto para resolver en el JSON si no se indica ID/URL.")
+    parser.add_argument("--empresa", help="Nombre de la empresa para desambiguar en el JSON.")
+    parser.add_argument("--json-vacantes", default=DEFAULT_VACANTES_JSON, help="Ruta al JSON de vacantes.")
+    parser.add_argument("--solo-web", action="store_true", help="Buscar en vivo en /ofertas-trabajo en lugar de usar el JSON.")
+    parser.add_argument("--rapido", action="store_true", help="Saltar pasos de auditoría previa e ir directo a la vacante.")
+    parser.add_argument("--enviar", action="store_true", help="Confirmar el envío real de la postulación.")
+    parser.add_argument("--actualizar-perfil", action="store_true", help="Guardar en TrabajosDiarios campos faltantes detectados en el perfil.")
+    parser.add_argument(
+        "--excluir-id",
+        action="append",
+        default=[],
+        help="ID de vacante adicional a omitir además de las ya postuladas.",
+    )
+    parser.add_argument(
+        "--test-campos-extra",
+        action="store_true",
+        help="Ejecutar también prueba end-to-end del rellenado IA en un formulario de preguntas adicionales.",
+    )
+    args = parser.parse_args()
+
+    res = asyncio.run(
+        ejecutar_aplicacion_vacantes(
+            headless=args.headless,
+            busqueda=args.busqueda,
+            url_vacante=args.url_vacante,
+            enviar=args.enviar,
+            actualizar_perfil=args.actualizar_perfil,
+            test_campos_extra=args.test_campos_extra,
+            excluir_ids=args.excluir_id,
+            json_vacantes=args.json_vacantes,
+            id_oferta=args.id_oferta,
+            puesto=args.puesto,
+            empresa=args.empresa,
+            usar_json=not args.solo_web,
+            rapido=args.rapido,
+        )
+    )
+    print("\n=== RESULTADO APLICACIÓN VACANTES ===")
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

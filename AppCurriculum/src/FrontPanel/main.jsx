@@ -5,13 +5,27 @@ import { MdArrowBackIosNew } from "react-icons/md";
 import Map from "./Components/Map.jsx";
 import { useTheme } from "./ThemeContext";
 import Llm_chat from "./Llm_chat";
+import { postToBackend, postChatPrompt } from "./chatTransport";
 import LoadIndicator from "./Components/LoadIndicator.jsx";
 import Markdown from 'react-markdown'
+import TypewriterMarkdown from "./Components/TypewriterMarkdown.jsx";
 import Vacantes_screen from "./Vacantes_screen";
 import Apple_map from "./Components/Apple_map";
 import doodleImage1 from "../assets/imagen1.jpg";
 import doodleImage2 from "../assets/imagen2.jpg";
 import doodleImage3 from "../assets/imagen3.jpg";
+import { VscSend } from "react-icons/vsc";
+import { TiDocumentText } from "react-icons/ti";
+import { useState, useRef, useEffect } from "react";
+import { FiLoader } from "react-icons/fi";
+import { HiOutlineX } from "react-icons/hi";
+import {
+  normalizarSueldo,
+  normalizarEmpresa,
+  normalizarUbicacion,
+  normalizarHorario,
+  normalizarTelefono
+} from "./Components/normalizadorFormatos.js";
 
 // Estados de la aplicación
 const SCREEN_STATES = {
@@ -29,6 +43,132 @@ const SCREEN_STATES2 = {
 
 export default function Main() {
   const { mode } = useTheme();
+
+  const [conversation, setConversation] = useState([]);
+  const [humantext, setHumantext] = useState("");
+  const [IA_chat_status, setIA_chat_status] = useState(false);
+  const [iaStatusMessage, setIaStatusMessage] = useState("");
+  const [chatHistory, setChatHistory] = useState([]);
+  const iaTextContainerRef = useRef(null);
+  const isSubmittingRef = useRef(false);
+
+  const setClick_handle = () => {
+    const prompt = humantext.trim();
+    if (prompt !== "" && !IA_chat_status && !isSubmittingRef.current) {
+      setHumantext("");
+      handleFetch(prompt);
+    }
+  };
+
+  const handleKeyDown = (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      setClick_handle();
+    }
+  };
+
+  const handleFetch = async (mensajeUsuario) => {
+    const promptToSend = mensajeUsuario || humantext.trim();
+    if (!promptToSend || isSubmittingRef.current) return;
+
+    isSubmittingRef.current = true;
+    setIA_chat_status(true);
+
+    // Contexto específico de la vacante seleccionada si no ha sido removida
+    const vacanteActiva = removercontexto ? (removercontexto?.payload ? removercontexto : ofertaSeleccionada) : null;
+    let contextoVacanteSeleccionada = "";
+
+    if (vacanteActiva) {
+      const p = vacanteActiva.payload || vacanteActiva;
+      const telActivo = p.Telefono || p.Numero_Telefono || p.telefono || p.numero_telefono || "No especificado";
+      const emailActivo = p.Email || p.email || "No especificado";
+      contextoVacanteSeleccionada = `
+Vacante específica actualmente seleccionada por el usuario para consultar:
+- Puesto: ${p.Puesto || p.puesto || "No especificado"}
+- Empresa: ${p.Nombre_Empresa || p.nombre_empresa || p.empresa || "Confidencial"}
+- Ubicación: ${p.Ubicacion || p.ubicacion || "República Dominicana"}
+- Modalidad: ${p.Modalidad || p.modalidad || "Presencial"}
+- Sueldo: ${p.Sueldo || p.salario_mostrado || p.sueldo || "A convenir"}
+- Horario: ${p.Horario || p.horario || "No especificado"}
+- Teléfono / WhatsApp: ${telActivo}
+- Correo / Email: ${emailActivo}
+- Descripción: ${p.Descripcion || p.descripcion || "No especificada"}
+- Requisitos: ${Array.isArray(p.Requisitos || p.requisitos) ? (p.Requisitos || p.requisitos).join(", ") : (p.Requisitos || p.requisitos || "No especificados")}
+`;
+    }
+
+    // Contexto resumido de las vacantes actuales
+    const contextoVacantes = ofertas?.Vacantes?.slice(0, 5).map(v => {
+      const p = v.payload || v;
+      const tel = p.Telefono || p.Numero_Telefono || p.telefono || p.numero_telefono || "No especificado";
+      return `- ${p.Puesto || p.puesto} en ${p.Nombre_Empresa || p.empresa || "Confidencial"} (${p.Modalidad || "Presencial"}, ${p.Ubicacion || "RD"}, Sueldo: ${p.Sueldo || "A convenir"}, Tel: ${tel})`;
+    }).join("\n") || "";
+
+    const systemPrompt = `Eres un asistente inteligente de búsqueda de empleo en República Dominicana integrado en la plataforma.
+${contextoVacanteSeleccionada ? `${contextoVacanteSeleccionada}\nPrioriza responder considerando los detalles de la vacante seleccionada arriba.` : "El usuario no tiene una vacante individual seleccionada actualmente."}
+
+Contexto general de vacantes disponibles:
+${contextoVacantes}
+
+Instrucciones:
+1. Responde de forma concisa, útil y profesional en español a las consultas del usuario sobre las vacantes o postulación.
+2. Si el usuario consulta sobre datos de contacto, teléfono o WhatsApp de la vacante, proporciónale la información disponible con claridad.
+3. REGLA ESTRICTA DE CONFIDENCIALIDAD DEL SISTEMA: Tienes terminantemente prohibido dar información sobre el sistema interno en el que funcionas (servicios, clases, funciones, infraestructura técnica, bases de datos o código). Si te preguntan sobre aspectos técnicos o funcionamiento interno del sistema, responde amablemente que eres un asistente virtual enfocado exclusivamente en la orientación laboral y búsqueda de empleo.`;
+
+    // Limitar el historial a los últimos 4 mensajes para optimizar el tiempo de respuesta de Ollama
+    const historialReciente = chatHistory.slice(-4);
+
+    const nuevosMensajes = [
+      ...historialReciente,
+      { role: "user", content: promptToSend }
+    ];
+
+    // Agregar la burbuja del usuario a la conversación
+    setConversation(prev => [
+      ...prev,
+      { role: "user", content: promptToSend }
+    ]);
+
+    setIaStatusMessage("Buscando...");
+    try {
+      const data = await postChatPrompt({
+        ususario_respuesta: promptToSend,
+        chatInput: promptToSend,
+        prompt: promptToSend,
+        contexto_vacante: contextoVacanteSeleccionada,
+        vacante: vacanteActiva ? (vacanteActiva.payload || vacanteActiva) : null,
+        system_prompt: systemPrompt,
+        messages: [
+          { role: "system", content: systemPrompt },
+          ...nuevosMensajes
+        ],
+      }, setIaStatusMessage);
+
+      const respuesta = data?.message?.content || data?.response || data?.output || data?.IA_text || "No se obtuvo respuesta del modelo.";
+
+      setChatHistory([
+        ...nuevosMensajes,
+        { role: "assistant", content: respuesta }
+      ]);
+
+      // Agregar la burbuja de la IA con la animación activada (isNew: true)
+      setConversation(prev => [
+        ...prev,
+        { role: "assistant", content: respuesta, isNew: true }
+      ]);
+    } catch (error) {
+      console.error("Error al conectar con Ollama:", error);
+      const msgRespaldo = "El asistente continúa analizando las opciones disponibles. Puedes reenviar tu consulta o preguntar sobre otra vacante seleccionada.";
+      setConversation(prev => [
+        ...prev,
+        { role: "assistant", content: msgRespaldo, isNew: true }
+      ]);
+    } finally {
+      isSubmittingRef.current = false;
+      setIA_chat_status(false);
+      setIaStatusMessage("");
+    }
+  };
 
   const busquedarapidaitems = [
     "Desarrollador Full Stack React / Node.js",
@@ -228,14 +368,57 @@ export default function Main() {
         longitud: -69.9270,
         fecha_publicacion: "2026-09-22"
       }
+    },
+    {
+      id: 5,
+      puesto: "Analista de Operaciones & Logística",
+      modalidad: "Presencial",
+      sueldo: "45,000 DOP",
+      horario: "Lunes a Viernes, 8am - 5pm",
+      ubicacion: "República Dominicana",
+      descripcion: "Importante empresa líder del sector solicita Analista de Operaciones y Logística. Este proceso de selección se maneja bajo confidencialidad empresarial.",
+      beneficios: [
+        "Seguro de salud complementario",
+        "Almuerzo corporativo subsidiado",
+        "Bono por cumplimiento de metas trimestrales"
+      ],
+      requisitos: [
+        "Licenciatura en Administración, Ingeniería Industrial o afines",
+        "Manejo intermedio/avanzado de hojas de cálculo y ERP",
+        "Mínimo 1 año de experiencia en gestión de inventarios y logística"
+      ],
+      payload: {
+        Puesto: "Analista de Operaciones & Logística",
+        Modalidad: "Presencial",
+        Sueldo: "45,000 DOP",
+        Horario: "Lunes a Viernes, 8am - 5pm",
+        Ubicacion: "República Dominicana",
+        Descripcion: "Importante empresa líder del sector solicita Analista de Operaciones y Logística. Este proceso de selección se maneja bajo confidencialidad empresarial.",
+        Beneficios: [
+          "Seguro de salud complementario",
+          "Almuerzo corporativo subsidiado",
+          "Bono por cumplimiento de metas trimestrales"
+        ],
+        Requisitos: [
+          "Licenciatura en Administración, Ingeniería Industrial o afines",
+          "Manejo intermedio/avanzado de hojas de cálculo y ERP",
+          "Mínimo 1 año de experiencia en gestión de inventarios y logística"
+        ],
+        Direccion: "No especificada (Confidencial)",
+        Nombre_Empresa: "Empresa Confidencial",
+        Numero_Telefono: "809-555-0100",
+        Email: "seleccion@confidencialrd.com",
+        latitud: null,
+        longitud: null,
+        ubicacion_exacta: false,
+        fecha_publicacion: "2026-09-21"
+      }
     }
   ];
 
   const mockRespuestaBackend = {
     IA_text: `### Resultados de la Búsqueda 🎯
-
 Hemos identificado las **mejores oportunidades de empleo** disponibles según tu búsqueda:
-
 - **Desarrollador Full Stack**: 100% remoto, excelentes beneficios y tecnologías modernas (React y Node.js).
 - **Ingeniero de Redes y Telecomunicaciones**: Puesto presencial en Santiago para gestión de infraestructura empresarial.
 - **Especialista en Ciberseguridad & SOC**: Modelo híbrido en el Distrito Nacional para análisis de seguridad y monitoreo.
@@ -255,6 +438,29 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
   const [verPagina, setVerPagina] = React.useState(SCREEN_STATES2.OFERTA);
   const [ofertaSeleccionada, setOfertaSeleccionada] = React.useState(mockVacantes[0]);
   const [IA_text, setIA_text] = React.useState(null);
+  const [removercontexto, setremovercontexto] = React.useState(ofertaSeleccionada);
+
+  // Sincronizar el texto inicial de la IA con las ofertas
+  useEffect(() => {
+    if (ofertas?.IA_text) {
+      setConversation([{ role: "assistant", content: ofertas.IA_text }]);
+      setChatHistory([]);
+    }
+  }, [ofertas]);
+
+  // Sincronizar el contexto del chat cuando se selecciona una nueva oferta
+  useEffect(() => {
+    if (ofertaSeleccionada) {
+      setremovercontexto(ofertaSeleccionada);
+    }
+  }, [ofertaSeleccionada]);
+
+  // Auto-scroll del contenedor de texto cuando hay respuestas nuevas
+  useEffect(() => {
+    if (iaTextContainerRef.current) {
+      iaTextContainerRef.current.scrollTop = iaTextContainerRef.current.scrollHeight;
+    }
+  }, [conversation, IA_chat_status]);
 
   // Escuchar evento del logo para regresar suavemente al estado inicial
   React.useEffect(() => {
@@ -287,25 +493,7 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
     const startTime = Date.now();
 
     try {
-      const response = await fetch("http://localhost:8000/pruebas_frontend/", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ prompt: query }),
-      });
-
-      // Asegurar que la animación de desplazamiento suave hacia arriba tenga suficiente tiempo (mínimo 550ms)
-      const elapsed = Date.now() - startTime;
-      if (elapsed < 550) {
-        await new Promise((resolve) => setTimeout(resolve, 550 - elapsed));
-      }
-
-      if (!response.ok) {
-        throw new Error(`Error en el servidor: ${response.status}`);
-      }
-
-      const resData = await response.json();
+      const resData = await postToBackend("/pruebas_frontend/", { prompt: query });
       console.log("Respuesta recibida del backend:", resData);
 
       if (!resData || resData.datos === "Vacio" || !resData.datos) {
@@ -345,23 +533,35 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
       // Normalizar estructura de cada vacante para asegurar compatibilidad con Map y Vacantes_screen
       const vacantesFormateadas = vacantesRaw.map((v, index) => {
         const p = v.payload || v;
+        const puestoNorm = p.Puesto || p.puesto || "Puesto no especificado";
+        const sueldoNorm = normalizarSueldo(p.Sueldo_Texto || p.Sueldo, p.sueldo);
+        const empresaNorm = normalizarEmpresa(p.Nombre_Empresa || p.nombre_empresa || p.Empresa, puestoNorm);
+        const ubicacionNorm = normalizarUbicacion(p.Ubicacion || p.ubicacion || p.Direccion);
+        const horarioNorm = normalizarHorario(p.Horario || p.horario);
+        const telefonoNorm = normalizarTelefono(p.Telefono || p.Numero_Telefono || p.telefono || p.numero_telefono);
+
         return {
           id: v.id || p.id_oferta || index + 1,
           payload: {
-            Puesto: p.Puesto || p.puesto || "Puesto no especificado",
+            id_oferta: p.id_oferta || v.id || "",
+            Puesto: puestoNorm,
             Modalidad: p.Modalidad || p.modalidad || "Presencial",
-            Sueldo: p.Sueldo_Texto || (p.Sueldo ? `${p.Sueldo} DOP` : "A convenir"),
-            Horario: p.Horario || p.horario || "Tiempo Completo",
-            Ubicacion: p.Ubicacion || p.ubicacion || "Santo Domingo",
+            Sueldo: sueldoNorm,
+            Sueldo_Texto: sueldoNorm,
+            Horario: horarioNorm,
+            Ubicacion: ubicacionNorm,
             Descripcion: p.Descripcion || p.descripcion || "",
             Beneficios: Array.isArray(p.Beneficios) ? p.Beneficios : (Array.isArray(p.beneficios) ? p.beneficios : ["Beneficios de ley"]),
             Requisitos: p.Requisitos || p.requisitos || (Array.isArray(p.detalles?.requisitos_educativos) ? p.detalles.requisitos_educativos : (p.detalles?.requisitos_educativos ? [p.detalles.requisitos_educativos] : null)),
-            Direccion: p.Direccion || p.direccion || p.Ubicacion || "República Dominicana",
-            Nombre_Empresa: p.Nombre_Empresa || p.nombre_empresa || p.Empresa || "Empresa Confidencial",
-            Numero_Telefono: p.Numero_Telefono || p.numero_telefono || "No especificado",
+            Direccion: p.Direccion || p.direccion || ubicacionNorm,
+            Nombre_Empresa: empresaNorm,
+            Telefono: telefonoNorm,
+            Numero_Telefono: telefonoNorm,
             Email: p.Email || p.email || "No especificado",
-            URL: p.URL || p.url || "",
+            URL: p.URL || p.url_oferta || p.url || "",
+            url_oferta: p.url_oferta || p.URL || p.url || "",
             url_postular: p.url_postular || "",
+            disponible_automatizacion: typeof p.disponible_automatizacion === "boolean" ? p.disponible_automatizacion : undefined,
             latitud: p.latitud ?? p.lat ?? null,
             longitud: p.longitud ?? p.lng ?? p.lon ?? null,
             sector: p.sector || null,
@@ -382,10 +582,6 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
       setIsSearching(false);
     } catch (error) {
       console.error("Error al obtener vacantes del backend:", error);
-      const elapsed = Date.now() - startTime;
-      if (elapsed < 550) {
-        await new Promise((resolve) => setTimeout(resolve, 550 - elapsed));
-      }
       // Fallback a datos mock si el backend no responde
       setOfertas(mockRespuestaBackend);
       setOfertaSeleccionada(mockVacantes[0]);
@@ -461,22 +657,24 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
 
           {/* Tarjetas de búsqueda rápida en el estado inicial central */}
           <div className="Input-Cards-Section">
-            <label className="Input-Cards-Section-Label">Búsqueda rápida</label>
+            <div className="Input-Cards-Section-Label-Container">
+              <label className="Input-Cards-Section-Label">Búsqueda rápida</label>
+            </div>
             <div className="Input-Cards-Container">
               <div
                 className="Input-Card"
                 onClick={() => {
-                  setInputText("Vacantes nuevas");
-                  handleSearch("Vacantes nuevas");
+                  setInputText("Todas las vacantes");
+                  handleSearch("Todas las vacantes");
                 }}
                 style={{ cursor: "pointer" }}
               >
                 <div className="Input-Card-Text">
-                  <h3 className="Input-Card-Title">Vacantes nuevas</h3>
-                  <p className="Input-Card-Subtitle">Vacantes de hoy</p>
+                  <h3 className="Input-Card-Title">Todas las vacantes</h3>
+                  <p className="Input-Card-Subtitle">Explora todas las vacantes disponibles</p>
                 </div>
                 <div className="Input-Card-Image-Space1">
-                  <img src={doodleImage1} alt="Vacantes nuevas" className="Input-Card-Image" />
+                  <img src={doodleImage1} alt="Todas las vacantes" className="Input-Card-Image" />
                 </div>
               </div>
               <div
@@ -518,8 +716,8 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
         {/* Sección de resultados de búsqueda que muestra Vacantes_screen */}
         {hasSearched && screenState === SCREEN_STATES.RESULTS && (
           <div id="Job-Search-Section" className="results-fade-in">
-            <div id="IA-Section" style={{ width: IAButton ? "22%" : "10%" }}>
-              <div
+            <div id="IA-Section" style={{ width: "22%", flexDirection: "column" }}>
+              {/* <div
                 id="Hide-IA-Section"
                 onClick={() => setIAButton((prev) => !prev)}
               >
@@ -533,15 +731,174 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
                 {!IAButton ? (
                   <div id="Hide-Screen-IA"></div>
                 ) : null}
+              </div> */}
+              <div
+                id="IA-Text-Container"
+                ref={iaTextContainerRef}
+              >
+                {conversation.length === 0 && ofertas?.IA_text ? (
+                  <div className="ia-assistant-message">
+                    <TypewriterMarkdown
+                      content={ofertas.IA_text}
+                      isNew={false}
+                      onUpdate={() => {
+                        if (iaTextContainerRef.current) {
+                          iaTextContainerRef.current.scrollTop = iaTextContainerRef.current.scrollHeight;
+                        }
+                      }}
+                    />
+                  </div>
+                ) : (
+                  conversation.map((msg, idx) => (
+                    msg.role === "user" ? (
+                      <div key={idx} className="ia-user-bubble">
+                        {msg.content}
+                      </div>
+                    ) : (
+                      <div key={idx} className="ia-assistant-message">
+                        <TypewriterMarkdown
+                          content={msg.content}
+                          isNew={msg.isNew}
+                          onUpdate={() => {
+                            if (iaTextContainerRef.current) {
+                              iaTextContainerRef.current.scrollTop = iaTextContainerRef.current.scrollHeight;
+                            }
+                          }}
+                        />
+                      </div>
+                    )
+                  ))
+                )}
+                {IA_chat_status && (
+                  <div className="ia-assistant-message" style={{ display: "flex", alignItems: "center", gap: 8, fontStyle: "italic", opacity: 0.85 }}>
+                    <FiLoader size={16} className="spinner-ruedita" />
+                    <span>{iaStatusMessage}</span>
+                  </div>
+                )}
               </div>
-              <div id="IA-Text-Container">
-                <Markdown>
-                  {ofertas.IA_text}
-                </Markdown>
+              <div id="IA-chat-Container">
+                <div id="chat">
+                  <textarea
+                    id="IA-chat"
+                    placeholder="Escribe tu mensaje aquí..."
+                    value={humantext}
+                    onChange={(e) => setHumantext(e.target.value)}
+                    onKeyDown={handleKeyDown}
+                    disabled={IA_chat_status}
+                  />
+                  <div style={{ display: "flex", flexDirection: "row", gap: 2, alignItems: "center", width: "100%", justifyContent: "space-between" }}>
+                    {removercontexto ? (
+                      <div style={{ display: "flex", justifyContent: "flex-start", alignItems: "center", maxWidth: 320, height: 30 }}>
+                        <div
+                          title={
+                            removercontexto?.payload?.Puesto ||
+                            removercontexto?.payload?.puesto ||
+                            removercontexto?.puesto ||
+                            removercontexto?.payload?.titulo ||
+                            ofertaSeleccionada?.payload?.Puesto ||
+                            ofertaSeleccionada?.payload?.puesto ||
+                            ofertaSeleccionada?.puesto ||
+                            ofertaSeleccionada?.payload?.titulo ||
+                            "Vacante seleccionada"
+                          }
+                          style={{
+                            width: "auto",
+                            maxWidth: 220,
+                            height: 23,
+                            backgroundColor: "black",
+                            color: "white",
+                            borderTopLeftRadius: 5,
+                            borderBottomLeftRadius: 5,
+                            marginTop: 5,
+                            fontSize: 11,
+                            display: "flex",
+                            alignItems: "center",
+                            padding: "0 6px",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap"
+                          }}
+                        >
+                          {removercontexto?.payload?.Puesto ||
+                            removercontexto?.payload?.puesto ||
+                            removercontexto?.puesto ||
+                            removercontexto?.payload?.titulo ||
+                            ofertaSeleccionada?.payload?.Puesto ||
+                            ofertaSeleccionada?.payload?.puesto ||
+                            ofertaSeleccionada?.puesto ||
+                            ofertaSeleccionada?.payload?.titulo ||
+                            "Vacante seleccionada"}
+                        </div>
+                        <div
+                          onClick={() => setremovercontexto(null)}
+                          style={{
+                            width: 20,
+                            height: 23,
+                            marginTop: 5,
+                            backgroundColor: "black",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            borderTopRightRadius: 5,
+                            borderBottomRightRadius: 5,
+                            color: "white",
+                            cursor: "pointer"
+                          }}
+                          title="Quitar contexto de la vacante"
+                        >
+                          <HiOutlineX />
+                        </div>
+                      </div>
+                    ) : (
+                      <div />
+                    )}
+                    <div style={{ display: "flex", flexDirection: "row", gap: 2, alignItems: "center" }}>
+                      <div
+                        style={{
+                          width: 25,
+                          justifyContent: "center",
+                          display: "flex",
+                          alignItems: "center",
+                          height: 25,
+                          borderRadius: 100,
+                          backgroundColor: "white",
+                          marginRight: 5,
+                          marginTop: 2,
+                          cursor: "pointer"
+                        }}
+                        title="Adjuntar documento"
+                      >
+                        <TiDocumentText size={15} color="black" />
+                      </div>
+                      <div
+                        style={{
+                          width: 25,
+                          justifyContent: "center",
+                          display: "flex",
+                          alignItems: "center",
+                          height: 25,
+                          borderRadius: 100,
+                          backgroundColor: IA_chat_status || !humantext.trim() ? "rgba(255,255,255,0.7)" : "white",
+                          marginRight: 5,
+                          marginTop: 2,
+                          cursor: IA_chat_status || !humantext.trim() ? "not-allowed" : "pointer"
+                        }}
+                        onClick={setClick_handle}
+                        title="Enviar mensaje"
+                      >
+                        {IA_chat_status ? (
+                          <FiLoader size={15} color="black" className="spinner-ruedita" />
+                        ) : (
+                          <VscSend size={15} color="black" />
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
             <div id="Searching-Message">
-              <Map datos={ofertas.Vacantes || mockVacantes} onClick={(oferta) => setOfertaSeleccionada(oferta)} />
+              <Map datos={ofertas.Vacantes || mockVacantes} onClick={(oferta) => { setOfertaSeleccionada(oferta); setremovercontexto(oferta); }} />
             </div>
             <div id="Job-Search-Right-Col">
               <div id="Type-Attachment-Section" className="visible">
@@ -569,9 +926,10 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
               </div>
               {renderOfertas()}
             </div>
-          </div>
-        )}
-      </div>
+          </div >
+        )
+        }
+      </div >
     );
   };
 

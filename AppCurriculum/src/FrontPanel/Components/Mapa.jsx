@@ -75,8 +75,37 @@ const iconUsuario = L.divIcon({
     popupAnchor: [0, -12]
 });
 
-function ControladorVista({ ruta, destino, position }) {
+function ControladorVista({ ruta, destino, position, bloqueado }) {
     const map = useMap();
+
+    useEffect(() => {
+        if (!map) return;
+
+        if (bloqueado) {
+            map.dragging?.disable();
+            map.touchZoom?.disable();
+            map.doubleClickZoom?.disable();
+            map.scrollWheelZoom?.disable();
+            map.boxZoom?.disable();
+            map.keyboard?.disable();
+            if (map.tapHold) map.tapHold.disable();
+            if (map.zoomControl) {
+                try {
+                    map.zoomControl.remove();
+                } catch (e) {
+                    // ignorar si no existe
+                }
+            }
+        } else {
+            map.dragging?.enable();
+            map.touchZoom?.enable();
+            map.doubleClickZoom?.enable();
+            map.scrollWheelZoom?.enable();
+            map.boxZoom?.enable();
+            map.keyboard?.enable();
+            if (map.tapHold) map.tapHold.enable();
+        }
+    }, [map, bloqueado]);
 
     useEffect(() => {
         if (!map) return;
@@ -115,7 +144,7 @@ function ControladorVista({ ruta, destino, position }) {
     return null;
 }
 
-export default function Mapa({ ruta = [], destino, position, style, parametros = true, puesto }) {
+export default function Mapa({ ruta = [], destino, position, style, parametros, puesto, bloqueado }) {
     const defaultCenter = [
         destino?.lat || position?.lat || 18.4861,
         destino?.lng || position?.lng || -69.9312
@@ -124,22 +153,23 @@ export default function Mapa({ ruta = [], destino, position, style, parametros =
     const tienePosicionValida = position?.lat && position?.lng && (position.lat !== 0 || position.lng !== 0);
     const tieneDestinoValido = destino?.lat && destino?.lng && (destino.lat !== 0 || destino.lng !== 0);
 
+    const esBloqueado = bloqueado !== undefined ? Boolean(bloqueado) : (parametros === false);
+
     return (
         <MapContainer
             style={style}
             id="Maps"
             center={defaultCenter}
             zoom={13}
-            {...(parametros === true ? {
-                zoomControl: true,
-                dragging: true,
-                scrollWheelZoom: true,
-                doubleClickZoom: true,
-                touchZoom: true,
-                boxZoom: true,
-                keyboard: true,
-                maxZoom: 18
-            } : {})}
+            zoomControl={!esBloqueado}
+            dragging={!esBloqueado}
+            scrollWheelZoom={!esBloqueado}
+            doubleClickZoom={!esBloqueado}
+            touchZoom={!esBloqueado}
+            boxZoom={!esBloqueado}
+            keyboard={!esBloqueado}
+            attributionControl={false}
+            maxZoom={18}
         >
             <TileLayer
                 url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
@@ -150,7 +180,7 @@ export default function Mapa({ ruta = [], destino, position, style, parametros =
                 <Polyline positions={ruta} color="#ef4444" weight={5} opacity={0.85} />
             )}
 
-            <ControladorVista ruta={ruta} destino={destino} position={position} />
+            <ControladorVista ruta={ruta} destino={destino} position={position} bloqueado={esBloqueado} />
 
             {tieneDestinoValido && (
                 <Marker position={[destino.lat, destino.lng]} icon={iconDestino}>
@@ -170,8 +200,13 @@ export default function Mapa({ ruta = [], destino, position, style, parametros =
             {tienePosicionValida && (
                 <Marker position={[position.lat, position.lng]} icon={iconUsuario}>
                     <Popup>
-                        <div style={{ textAlign: 'center' }}>
-                            <strong style={{ color: '#2563eb', fontSize: '12px' }}>Tu ubicación actual</strong>
+                        <div style={{ textAlign: 'center', minWidth: '140px' }}>
+                            <strong style={{ color: '#2563eb', fontSize: '12px', display: 'block', marginBottom: '3px' }}>
+                                {position.esGpsReal ? "Tu ubicación actual (GPS)" : "Ubicación aproximada (Santo Domingo)"}
+                            </strong>
+                            <span style={{ fontSize: '11px', color: '#6b7280' }}>
+                                GPS: {position.lat.toFixed(4)}, {position.lng.toFixed(4)}
+                            </span>
                         </div>
                     </Popup>
                 </Marker>

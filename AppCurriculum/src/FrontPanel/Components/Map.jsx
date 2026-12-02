@@ -2,6 +2,10 @@
 import { MdArrowForward } from "react-icons/md";
 import "./Styles/map.css";
 import { useState } from "react";
+import { FaMapMarkerAlt } from "react-icons/fa";
+import { IoIosBusiness } from "react-icons/io";
+import { FaMoneyBill } from "react-icons/fa";
+import { IoTimeSharp } from "react-icons/io5";
 
 export default function Map({ datos = [], onClick }) {
     const [selectedId, setSelectedId] = useState(null);
@@ -33,15 +37,19 @@ export default function Map({ datos = [], onClick }) {
                         </div>
                         <div className="Map-Item-Details">
                             <div className="Map-Item-Detail">
+                                <IoIosBusiness size={13} />
                                 <span className="Detail-Value" title={empresa}>{empresa}</span>
                             </div>
                             <div className="Map-Item-Detail">
+                                <FaMapMarkerAlt size={12} />
                                 <span className="Detail-Value" title={ubicacion}>{ubicacion}</span>
                             </div>
                             <div className="Map-Item-Detail">
+                                <FaMoneyBill size={12} />
                                 <span className="Detail-Value" title={sueldo}>{sueldo}</span>
                             </div>
                             <div className="Map-Item-Detail">
+                                <IoTimeSharp size={12} />
                                 <span className="Detail-Value" title={fecha}>{fecha}</span>
                             </div>
                         </div>

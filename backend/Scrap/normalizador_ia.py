@@ -108,6 +108,196 @@ def extraer_empresa_de_dominio_email(email: str) -> Optional[str]:
     return nombre_crudo.capitalize()
 
 
+def extraer_telefonos_rd(texto: Optional[str]) -> List[str]:
+    """
+    Extrae números de teléfono y WhatsApp dominicanos válidos (809, 829, 849).
+    Soporta formatos: +1 (809) 123-4567, 809-123-4567, 809 123 4567, 8091234567,
+    y enlaces de WhatsApp (wa.me, api.whatsapp.com).
+    """
+    if not texto:
+        return []
+
+    patron = re.compile(r'(?:(?:\+?1[\s.-]?)?\(?(8[024]9)\)?[\s.-]?(\d{3})[\s.-]?(\d{4}))\b')
+    encontrados = []
+    vistos = set()
+
+    for match in patron.finditer(texto):
+        num = f"{match.group(1)}-{match.group(2)}-{match.group(3)}"
+        if num not in vistos:
+            vistos.add(num)
+            encontrados.append(num)
+
+    return encontrados
+
+
+def normalizar_sueldo_resumido(texto: Any, num: Any = 0) -> str:
+    """Normaliza el sueldo a un formato compacto y consistente: 'RD$ 25,000', 'RD$ 20,000 - 35,000' o 'A convenir'."""
+    s = str(texto or "").strip()
+    try:
+        val_num = int(float(num)) if num is not None else 0
+    except (ValueError, TypeError):
+        val_num = 0
+
+    if s.lower() in ["", "no especificado", "desconocido", "none", "null", "0", "0 dop", "a convenir", "a discutir"]:
+        if val_num >= 1000:
+            return f"RD$ {val_num:,}"
+        return "A convenir"
+
+    # Rango salarial (ej. 20,000 a 35,000)
+    m_range = re.search(r'(?:(?:RD|DOP|US)?\$)?\s*([\d,]+)\s*(?:a|-|hasta)\s*(?:(?:RD|DOP|US)?\$)?\s*([\d,]+)', s, re.IGNORECASE)
+    if m_range:
+        try:
+            n1 = int(m_range.group(1).replace(',', ''))
+            n2 = int(m_range.group(2).replace(',', ''))
+            if n1 >= 1000 and n2 >= 1000:
+                pref = "US$" if "us" in s.lower() else "RD$"
+                return f"{pref} {n1:,} - {n2:,}"
+        except ValueError:
+            pass
+
+    # Monto numérico único
+    m_num = re.search(r'(?:(?:RD|DOP|US)?\$)?\s*([\d,]{4,}(?:\.\d{2})?)', s, re.IGNORECASE)
+    if m_num:
+        try:
+            n = int(float(m_num.group(1).replace(',', '')))
+            if n >= 1000:
+                pref = "US$" if "us" in s.lower() else "RD$"
+                return f"{pref} {n:,}"
+        except ValueError:
+            pass
+
+    if val_num >= 1000:
+        return f"RD$ {val_num:,}"
+
+    return "A convenir"
+
+
+def normalizar_empresa_resumida(empresa_raw: Any, email: str = "", puesto: str = "") -> str:
+    """Normaliza el nombre de la empresa a un formato limpio y breve, o 'Confidencial'."""
+    if not empresa_raw:
+        return "Confidencial"
+
+    e = str(empresa_raw).strip()
+
+    # Quitar extensiones de dominio web
+    e = re.sub(r'\.(com|org|net|edu|gob)?(\.do|\.es|\.co|\.mx)?$', '', e, flags=re.IGNORECASE).strip()
+
+    # Quitar sufijos legales societarios
+    e_limpio = re.sub(r'[\s,]+(S\.?R\.?L\.?|S\.?A\.?S\.?|S\.?A\.?|INC\.?|C\.?\s*POR\s*A\.?|E\.?I\.?R\.?L\.?)\.?$', '', e, flags=re.IGNORECASE).strip()
+    if len(e_limpio) >= 2:
+        e = e_limpio
+
+    genericos = {
+        "", "confidencial", "empresa confidencial", "no especificado", "no especificada",
+        "desconocido", "desconocida", "none", "null", "n/a", "empresa", "empresa de servicios",
+        "importante empresa", "reconocida empresa", "prestigiosa empresa"
+    }
+    el = e.lower()
+    if el in genericos or any(k in el for k in ["proveedor público", "proveedor publico", "no disponible", "ninguna (", "ninguno ("]):
+        return "Confidencial"
+
+    if puesto and e.lower() == str(puesto).strip().lower():
+        return "Confidencial"
+
+    # Formatear mayúsculas y minúsculas prolijas
+    palabras = e.split()
+    conectores = {"de", "del", "la", "el", "en", "y", "e", "o", "por", "para"}
+    partes_formateadas = []
+    for i, p in enumerate(palabras):
+        p_clean = p.strip()
+        if not p_clean:
+            continue
+        if len(p_clean) <= 4 and p_clean.isalpha() and p_clean.isupper():
+            partes_formateadas.append(p_clean)
+        elif i > 0 and p_clean.lower() in conectores:
+            partes_formateadas.append(p_clean.lower())
+        else:
+            partes_formateadas.append(p_clean.capitalize())
+
+    return " ".join(partes_formateadas) if partes_formateadas else "Confidencial"
+
+
+def normalizar_ubicacion_resumida(ubicacion_raw: Any, ciudad_raw: str = "", provincia_raw: str = "") -> str:
+    """Normaliza la ubicación al formato resumido: '[Sector], [Ciudad]' o '[Ciudad]' (sin República Dominicana)."""
+    u = str(ubicacion_raw or ciudad_raw or provincia_raw or "Santo Domingo").strip()
+
+    # Eliminar mención de país
+    u = re.sub(r'[\s,]+(Rep[uú]blica\s+Dominicana|Rep\.?\s*Dom\.?|R\.?D\.?)\.?$', '', u, flags=re.IGNORECASE).strip()
+    u = re.sub(r'^(Rep[uú]blica\s+Dominicana|Rep\.?\s*Dom\.?|R\.?D\.?)[\s,]+', '', u, flags=re.IGNORECASE).strip()
+
+    # Quitar palabras innecesarias al inicio
+    u = re.sub(r'^(Sector|Barrio|Zona|En|Ubicad[oa]\s*en)\s+', '', u, flags=re.IGNORECASE).strip()
+
+    if u.lower() in ["", "desconocido", "desconocida", "no especificado", "no especificada", "none", "null", "república dominicana", "republica dominicana", "rd"]:
+        return "Santo Domingo"
+
+    # Limpiar duplicidades y simplificar zonas de Santo Domingo / Santiago
+    u = re.sub(r'santo\s+domingo\s+de\s+guzm[aá]n', 'Distrito Nacional', u, flags=re.IGNORECASE)
+    u = re.sub(r'distrito\s+nacional,\s*santo\s+domingo', 'Distrito Nacional', u, flags=re.IGNORECASE)
+    u = re.sub(r'santiago\s+de\s+los\s+caballeros', 'Santiago', u, flags=re.IGNORECASE)
+
+    partes = [p.strip() for p in u.split(",") if p.strip()]
+    if len(partes) >= 2:
+        if partes[0].lower() in partes[1].lower():
+            partes = [partes[1]]
+        elif partes[1].lower() in partes[0].lower():
+            partes = [partes[0]]
+        elif len(partes) > 2:
+            partes = [partes[0], partes[-1]]
+
+    u_final = ", ".join(partes) if partes else "Santo Domingo"
+    return " ".join(w.capitalize() if w.lower() not in {"de", "del", "la", "el", "en", "y"} else w.lower() for w in u_final.split())
+
+
+def normalizar_horario_resumido(horario_raw: Any) -> str:
+    """Normaliza el horario a términos compactos estándar: 'Tiempo Completo', 'Medio Tiempo', 'Lunes a Viernes', 'Turnos Rotativos'."""
+    h = str(horario_raw or "").strip()
+    if not h or h.lower() in ["no especificado", "desconocido", "none", "null", "indefinido", "a convenir"]:
+        return "Tiempo Completo"
+
+    hl = h.lower()
+
+    if any(k in hl for k in ["medio tiempo", "part time", "part-time", "media jornada", "medio-tiempo"]):
+        return "Medio Tiempo"
+    if any(k in hl for k in ["rotativo", "turnos rotativos", "rotativos"]):
+        return "Turnos Rotativos"
+    if any(k in hl for k in ["fin de semana", "fines de semana", "sabados y domingos"]):
+        return "Fines de Semana"
+    if any(k in hl for k in ["lunes a viernes", "lun a vie", "lunes-viernes"]):
+        m_horas = re.search(r'(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*(?:a|-)\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)', hl)
+        if m_horas:
+            return f"Lun-Vie ({m_horas.group(1).replace(' ', '')}-{m_horas.group(2).replace(' ', '')})"
+        return "Lunes a Viernes"
+    if any(k in hl for k in ["tiempo completo", "full time", "full-time", "completo", "jornada completa"]):
+        m_horas = re.search(r'(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*(?:a|-)\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)', hl)
+        if m_horas:
+            return f"Completo ({m_horas.group(1).replace(' ', '')}-{m_horas.group(2).replace(' ', '')})"
+        return "Tiempo Completo"
+
+    return "Tiempo Completo"
+
+
+def normalizar_telefono_resumido(tel_raw: Any) -> str:
+    """Normaliza teléfonos dominicanos (809/829/849) y preserva teléfonos explícitos válidos internacionales."""
+    if not tel_raw:
+        return "Sin teléfono"
+    s = str(tel_raw).strip()
+    if s.lower() in ["", "no especificado", "desconocido", "none", "null", "sin telefono", "sin teléfono"]:
+        return "Sin teléfono"
+
+    matches = extraer_telefonos_rd(s)
+    if matches:
+        return " / ".join(dict.fromkeys(matches[:2]))
+
+    # Preservar teléfono internacional corto explícito (evitando extraer números sueltos de párrafos largos)
+    if len(s) <= 45 and re.fullmatch(r"[\d\s+().\-/]+", s):
+        digitos = re.sub(r"\D", "", s)
+        if 10 <= len(digitos) <= 15:
+            return s
+
+    return "Sin teléfono"
+
+
 class NormalizadorIAVacantes:
     """Gestiona la normalización de vacantes y generación de descripciones usando Ollama local."""
 
@@ -207,7 +397,15 @@ class NormalizadorIAVacantes:
         # Analizar si el dominio del email indica la empresa
         empresa_sugerida_email = extraer_empresa_de_dominio_email(email_vacante)
 
-        contactos_previos = f"Teléfono: {vacante.get('telefono', '')} | Email: {email_vacante or vacante.get('email', '')}"
+        # Detección de teléfono preliminar (en campos existentes o texto crudo)
+        tel_vacante = (vacante.get("telefono") or "").strip()
+        if not tel_vacante or tel_vacante.lower() in ["no especificado", "desconocido", "none", "null", "sin telefono"]:
+            tels_detectados = extraer_telefonos_rd(desc_cruda)
+            if tels_detectados:
+                tel_vacante = ", ".join(tels_detectados)
+                vacante["telefono"] = tel_vacante
+
+        contactos_previos = f"Teléfono/WhatsApp: {tel_vacante or 'No indicado'} | Email: {email_vacante or vacante.get('email', '')}"
 
         # ─────────────────────────────────────────────────────────────────
         # PROMPT ULTRA-PRECISO: Cero Alucinación, Solo Datos del Texto
@@ -227,25 +425,28 @@ class NormalizadorIAVacantes:
             "Ejemplos correctos: 'Camarero', 'Chofer Categoría 3', 'Asistente Contable'. "
             "PROHIBIDO agregar prefijos como 'Encargado de', 'Gerente de', 'Director de' si NO están en el texto original.\n\n"
             
-            "▶ REGLA 3 - EMPRESA (MUY IMPORTANTE - REVISA EL CORREO): La empresa es el NOMBRE DEL NEGOCIO que está contratando.\n"
-            "  * OBLIGATORIO: Revisa con especial atención el EMAIL de contacto. Si el correo tiene un dominio corporativo propio "
-            "(por ejemplo: 'contabilidad@almonteyco.com', 'rrhh@cepm.com.do', 'empleos@bhd.com.do', 'talento@grupomarca.do'), "
-            "el dominio indica directamente el nombre de la empresa ('Almonteyco', 'CEPM', 'BHD', 'Grupomarca'). "
-            "Si en el texto no se menciona explícitamente otro nombre de empresa, ¡DEBES usar el nombre del dominio corporativo como empresa!\n"
-            "  * Ignora dominios públicos gratuitos (gmail.com, hotmail.com, yahoo.com, outlook.com, etc.).\n"
-            "  * Si NO hay nombre de empresa real en el texto ni dominio corporativo → pon 'Confidencial'. NUNCA uses el nombre del puesto como empresa.\n\n"
+            "▶ REGLA 3 - EMPRESA: Nombre comercial conciso y formal del negocio (ej: 'Banco BHD', 'Grupo Ramos', 'Hotel Colonial').\n"
+            "  * REVISA EL CORREO: Si el correo tiene dominio corporativo (ej: 'contabilidad@almonteyco.com', 'rrhh@cepm.com.do'), usa el nombre del dominio ('Almonteyco', 'CEPM').\n"
+            "  * Omite sufijos societarios innecesarios como 'S.R.L.', 'S.A.S.' o '.com'.\n"
+            "  * Si NO hay empresa real en el texto ni en el correo → escribe EXACTAMENTE 'Confidencial'. NUNCA uses el nombre del puesto como empresa.\n\n"
             
-            "▶ REGLA 4 - UBICACIÓN: Extrae la ubicación MÁS PRECISA del texto (sector, barrio, avenida). "
-            "Ejemplo: 'Sector Renacimiento, Santo Domingo', 'Herrera, Santo Domingo Oeste'. Si no hay ubicación → 'Desconocido'.\n\n"
+            "▶ REGLA 4 - UBICACIÓN: Muy resumida y concreta en formato '[Sector], [Ciudad]' o '[Ciudad]' (ej: 'Renacimiento, Santo Domingo', 'Distrito Nacional', 'Santiago', 'Bávaro, Punta Cana').\n"
+            "  * PROHIBIDO incluir 'República Dominicana' o 'RD' en el campo 'ubicacion'.\n"
+            "  * Si no hay ubicación específica → escribe 'Santo Domingo'.\n\n"
             
             "▶ REGLA 5 - MODALIDAD: Solo 3 valores posibles: 'Presencial', 'Remoto' o 'Híbrido'. Si no se indica → 'Presencial'.\n\n"
             
-            "▶ REGLA 6 - SALARIO: Solo indica montos que aparezcan EXPLÍCITAMENTE en el texto (ej: 'RD$ 25,000'). "
-            "Si no hay cifras de salario → salario_mostrado='No especificado' y sueldo_num=0. NUNCA inventes cifras.\n\n"
+            "▶ REGLA 6 - SALARIO: Si hay cifras explícitas en el texto, usa el formato estándar 'RD$ XX,XXX' (ej: 'RD$ 25,000') o rango 'RD$ XX,XXX - XX,XXX' (o 'US$ X,XXX').\n"
+            "  * Si NO hay monto o salario específico en el texto → escribe EXACTAMENTE 'A convenir' y sueldo_num=0. NUNCA inventes números.\n\n"
             
-            "▶ REGLA 7 - CONTACTOS: Solo incluye teléfono/email si aparecen LITERALMENTE en el texto o contactos previos. Si no → 'No especificado'.\n\n"
+            "▶ REGLA 7 - CONTACTOS (TELÉFONO / WHATSAPP / CORREO):\n"
+            "  * TELÉFONO O WHATSAPP: Busca activamente cualquier número dominicano (809, 829, 849 o enlace wa.me) y devuélvelo en formato '809-XXX-XXXX'. Si hay varios sepáralos con ' / '.\n"
+            "  * Si NO hay ningún teléfono ni WhatsApp → escribe EXACTAMENTE 'Sin teléfono'. NUNCA inventes teléfonos.\n"
+            "  * CORREO: Extrae el correo electrónico si aparece en el texto o usa el detectado. Si no hay → 'No especificado'.\n\n"
             
-            "▶ REGLA 8 - DESCRIPCIÓN: Redacta una descripción profesional y atractiva basada FIELMENTE en lo que dice la oferta. "
+            "▶ REGLA 8 - HORARIO: Término estándar y conciso: 'Tiempo Completo', 'Medio Tiempo', 'Lunes a Viernes', o 'Turnos Rotativos' (si hay horario breve: 'Lun-Vie (8am-5pm)').\n\n"
+            
+            "▶ REGLA 9 - DESCRIPCIÓN: Redacta una descripción profesional y atractiva basada FIELMENTE en lo que dice la oferta. "
             "Incluye: responsabilidades, perfil buscado, condiciones laborales y beneficios mencionados. Mínimo 3-4 oraciones.\n\n"
             
             "═══════════════════════════════════════════════════════════════\n"
@@ -257,7 +458,7 @@ class NormalizadorIAVacantes:
             f"Salario detectado: {salario_orig or 'No indicado'}\n"
             f"Modalidad detectada: {modalidad_orig or 'No indicada'}\n"
             f"Horario detectado: {horario_orig or 'No indicado'}\n"
-            f"Teléfono: {vacante.get('telefono', 'No indicado')}\n"
+            f"Teléfono / WhatsApp detectado: {tel_vacante or 'No indicado'}\n"
             f"Email de contacto: {email_vacante or 'No indicado'}\n"
             f"Empresa sugerida por dominio de email: {empresa_sugerida_email or 'Ninguna (proveedor público o no disponible)'}\n"
             f"Requisitos previos: {req_orig or 'No indicados'}\n"
@@ -276,7 +477,7 @@ class NormalizadorIAVacantes:
             '  "salario_mostrado": "Monto textual o No especificado",\n'
             '  "sueldo_num": 0,\n'
             '  "sexo": "Masculino | Femenino | Indistinto",\n'
-            '  "telefono": "Número o No especificado",\n'
+            '  "telefono": "Número de teléfono/WhatsApp o No especificado",\n'
             '  "email": "Email o No especificado",\n'
             '  "requisitos": ["requisito1", "requisito2"],\n'
             '  "beneficios": ["beneficio1", "beneficio2"],\n'
@@ -368,42 +569,47 @@ class NormalizadorIAVacantes:
                 empresa_norm = empresa_sugerida_email
                 log_info(f"Empresa inferida por dominio de email corporativo: '{empresa_norm}' ({email_vacante})")
 
+            # Normalización estricta y compacta de Empresa
+            empresa_norm = normalizar_empresa_resumida(empresa_norm, email=email_vacante, puesto=puesto_norm)
+
             # 3. UBICACIÓN, PROVINCIA, CIUDAD
-            ubicacion_norm = (data_ia.get("ubicacion") or ubicacion_orig or "República Dominicana").strip()
-            if ubicacion_norm.lower() in ["desconocido", "desconocida", "no especificado", "none", "null"]:
-                ubicacion_norm = ubicacion_orig or "República Dominicana"
-            provincia_norm = (data_ia.get("provincia") or vacante.get("provincia") or ubicacion_norm).strip()
-            ciudad_norm = (data_ia.get("ciudad") or vacante.get("ciudad") or ubicacion_norm).strip()
+            ubicacion_cruda = (data_ia.get("ubicacion") or ubicacion_orig or "Santo Domingo").strip()
+            provincia_norm = (data_ia.get("provincia") or vacante.get("provincia") or ubicacion_cruda).strip()
+            ciudad_norm = (data_ia.get("ciudad") or vacante.get("ciudad") or ubicacion_cruda).strip()
+            ubicacion_norm = normalizar_ubicacion_resumida(ubicacion_cruda, ciudad_raw=ciudad_norm, provincia_raw=provincia_norm)
 
             # 4. MODALIDAD (estricta)
             modalidad_norm = (data_ia.get("modalidad") or modalidad_orig or "Presencial").strip()
             if modalidad_norm not in ["Presencial", "Remoto", "Híbrido"]:
                 modalidad_norm = "Presencial"
 
-            # 5. HORARIO
-            horario_norm = (data_ia.get("horario") or horario_orig or "Tiempo Completo").strip()
+            # 5. HORARIO (compacto y estándar)
+            horario_norm = normalizar_horario_resumido(data_ia.get("horario") or horario_orig)
 
-            # 6. SALARIO
-            salario_norm = (data_ia.get("salario_mostrado") or salario_orig or "No especificado").strip()
+            # 6. SALARIO (formato uniforme 'RD$ XX,XXX' o 'A convenir')
             sueldo_num = data_ia.get("sueldo_num", 0)
             if not isinstance(sueldo_num, (int, float)) or sueldo_num <= 0:
                 sueldo_num = vacante.get("sueldo", 0)
+            salario_norm = normalizar_sueldo_resumido(data_ia.get("salario_mostrado") or salario_orig, num=sueldo_num)
 
             # 7. SEXO
             sexo_norm = (data_ia.get("sexo") or vacante.get("sexo", "Indistinto")).strip()
             if sexo_norm.lower() in ["", "null", "none", "no especificado", "desconocido"]:
                 sexo_norm = "Indistinto"
 
-            # 8. CONTACTOS: priorizar datos reales del scraper sobre la IA
+            # 8. CONTACTOS: priorizar y validar datos reales del scraper y de la IA
             tel_norm = (data_ia.get("telefono") or "").strip()
-            if not tel_norm or tel_norm.lower() in ["no especificado", "desconocido", "none", "null", ""]:
-                tel_norm = vacante.get("telefono", "No especificado")
-            if tel_norm.lower() in ["no especificado", ""] and vacante.get("telefono") and vacante["telefono"] != "No especificado":
-                tel_norm = vacante["telefono"]
+            if not tel_norm or tel_norm.lower() in ["no especificado", "desconocido", "none", "null", "sin telefono", ""]:
+                tel_norm = tel_vacante or vacante.get("telefono", "Sin teléfono")
+            
+            # Formatear y validar teléfonos dominicanos compactos
+            tel_norm = normalizar_telefono_resumido(tel_norm)
+            if tel_norm == "Sin teléfono" and desc_cruda:
+                tel_norm = normalizar_telefono_resumido(desc_cruda)
 
             email_norm = (data_ia.get("email") or "").strip()
             if not email_norm or email_norm.lower() in ["no especificado", "desconocido", "none", "null", ""]:
-                email_norm = vacante.get("email", "No especificado")
+                email_norm = email_vacante or vacante.get("email", "No especificado")
             if email_norm == "No especificado" and vacante.get("email") and "@" in str(vacante.get("email", "")):
                 email_norm = vacante["email"]
 
@@ -448,6 +654,14 @@ class NormalizadorIAVacantes:
                 descripcion_ia = desc_cruda if desc_cruda else puesto_norm
 
             # ─── CONSTRUIR VACANTE LIMPIA (solo datos normalizados) ───
+            # Formatos normalizados compactos para mantener correlación estándar
+            fmt_sueldo = normalizar_sueldo_resumido(salario_norm, num=sueldo_num)
+            fmt_empresa = normalizar_empresa_resumida(empresa_norm, puesto=puesto_norm)
+            fmt_ubicacion = normalizar_ubicacion_resumida(ubicacion_norm, ciudad_raw=ciudad_norm, provincia_raw=provincia_norm)
+            fmt_horario = normalizar_horario_resumido(horario_norm)
+            fmt_telefono = normalizar_telefono_resumido(tel_norm)
+            fmt_distancia = vacante.get("formato_distancia") or "No calculada"
+
             # Preservar ID y URLs originales
             vacante_limpia = {
                 "id_oferta": vacante.get("id_oferta"),
@@ -471,6 +685,12 @@ class NormalizadorIAVacantes:
                 "fecha_publicacion": vacante.get("fecha_publicacion", ""),
                 "url_oferta": vacante.get("url_oferta", ""),
                 "url_postular": vacante.get("url_postular", ""),
+                "formato_sueldo": fmt_sueldo,
+                "formato_empresa": fmt_empresa,
+                "formato_ubicacion": fmt_ubicacion,
+                "formato_horario": fmt_horario,
+                "formato_telefono": fmt_telefono,
+                "formato_distancia": fmt_distancia,
                 "normalizado_con_ia": True
             }
 

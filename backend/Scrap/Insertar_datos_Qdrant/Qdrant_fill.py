@@ -20,9 +20,31 @@ from qdrant_client import QdrantClient
 from qdrant_client.models import PointStruct, VectorParams, Distance
 from ollama import Client
 
+# Importar funciones de normalización compacta
+scrap_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if scrap_dir not in sys.path:
+    sys.path.insert(0, scrap_dir)
+
+try:
+    from normalizador_ia import (
+        normalizar_sueldo_resumido,
+        normalizar_empresa_resumida,
+        normalizar_ubicacion_resumida,
+        normalizar_horario_resumido,
+        normalizar_telefono_resumido
+    )
+except ImportError:
+    def normalizar_sueldo_resumido(t, num=0): return str(t or f"RD$ {num:,}" if num else "A convenir")
+    def normalizar_empresa_resumida(e, puesto=""): return str(e or "Confidencial")
+    def normalizar_ubicacion_resumida(u, ciudad_raw=""): return str(u or "Santo Domingo")
+    def normalizar_horario_resumido(h): return str(h or "Tiempo Completo")
+    def normalizar_telefono_resumido(t): return str(t or "Sin teléfono")
+
 # Rutas predeterminadas
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 DEFAULT_JSON_CANDIDATES = [
+    os.path.join(BASE_DIR, "Scrap/vacantes_chiripas.json"),
+    os.path.join(BASE_DIR, "Scrap/vacantes_empleateya.json"),
     os.path.join(BASE_DIR, "Scrap/vacantes_trabajosdiarios.json"),
     os.path.join(BASE_DIR, "Scrap/vacantes_tuempleord.json"),
     os.path.join(BASE_DIR, "Scrap/vacantes_santo_domingo_este.json"),
@@ -73,14 +95,31 @@ def convertir_texto_a_lenguaje_natural(v: Dict[str, Any]) -> str:
     etiquetas = v.get("etiquetas") or v.get("Beneficios") or v.get("Palabras_clave") or []
     etiquetas_str = ", ".join(etiquetas) if isinstance(etiquetas, list) else str(etiquetas)
 
+    # Enriquecimiento semántico del sector para maximizar similitud vectorial con nomic
+    texto_eval = f"{puesto} {desc} {etiquetas_str}".lower()
+    sector_inferido = ""
+    if re.search(r'\b(cocin|chef|comida|alimento|restauran|panader|reposter|gastronom)', texto_eval):
+        sector_inferido = "Sector e industria: Gastronomía, Restaurantes, Alimentos y Bebidas, Comida, Culinaria. "
+    elif re.search(r'\b(chofer|conduc|transporte|vehicul|motor|delivery|montacarga)', texto_eval):
+        sector_inferido = "Sector e industria: Transporte, Logística, Envíos, Movilidad, Vehículos. "
+    elif re.search(r'\b(software|programad|desarrollad|tecnolog|sistemas|developer|react|python|node)', texto_eval):
+        sector_inferido = "Sector e industria: Tecnología, Desarrollo de Software, Informática, Sistemas. "
+    elif re.search(r'\b(ventas|comercial|vendedor|cajer|cliente|call center)', texto_eval):
+        sector_inferido = "Sector e industria: Ventas, Comercio, Retail, Servicio al Cliente. "
+    elif re.search(r'\b(salud|medic|enfermer|farmac|clinic|hospital|cosmiatr)', texto_eval):
+        sector_inferido = "Sector e industria: Salud, Medicina, Farmacia, Clínica. "
+    elif re.search(r'\b(limpieza|mantenimiento|conserje|aseo)', texto_eval):
+        sector_inferido = "Sector e industria: Limpieza, Servicios Generales, Mantenimiento. "
+
     return (
         f"Oferta de empleo: {puesto} en la empresa {empresa}. "
+        f"{sector_inferido}"
         f"Ubicación: {ubicacion} ({ciudad}). Modalidad de trabajo: {modalidad}. "
         f"Compensación/Salario: {sueldo_txt}. "
-        f"Requisitos y formación: {requisitos}. "
-        f"Detalles y funciones del puesto: {desc[:1500]} "
-        f"Beneficios y características: {etiquetas_str}"
-    ).strip()
+        f"Requisitos y formación: {requisitos[:250]}. "
+        f"Detalles y funciones del puesto: {desc[:800]} "
+        f"Beneficios y características: {etiquetas_str[:150]}"
+    ).strip()[:1350]
 
 
 def extraer_sueldo_numerico(v: Dict[str, Any]) -> int:
@@ -264,12 +303,26 @@ def insertar_vacantes_en_qdrant(
 
     for idx, v in enumerate(vacantes):
         texto_natural = convertir_texto_a_lenguaje_natural(v)
-        
-        try:
-            emb_res = ollama_client.embeddings(model=embed_model, prompt=texto_natural)
-            vector = emb_res["embedding"]
-        except Exception as e:
-            log_warning(f"Error al generar embedding para vacante {idx + 1}: {e}")
+        prompt_doc = f"search_document: {texto_natural}" if "nomic" in str(embed_model).lower() else texto_natural
+        vector = None
+
+        # Truncado progresivo si excede el context length (512 tokens en nomic-embed)
+        for max_chars in [1400, 1100, 800, 500]:
+            prompt_actual = prompt_doc[:max_chars]
+            try:
+                emb_res = ollama_client.embeddings(model=embed_model, prompt=prompt_actual)
+                vector = emb_res["embedding"]
+                break
+            except Exception as e:
+                err_msg = str(e).lower()
+                if "context length" in err_msg or "length exceeds" in err_msg:
+                    continue
+                else:
+                    log_warning(f"Error al generar embedding para vacante {idx + 1}: {e}")
+                    break
+
+        if vector is None:
+            log_warning(f"No se pudo generar embedding para vacante {idx + 1} tras varios intentos de longitud.")
             continue
 
         # ID único numérico garantizado sin colisiones
@@ -295,8 +348,14 @@ def insertar_vacantes_en_qdrant(
 
         # Armar payload limpio y estructurado (sin claves repetidas)
         puesto = v.get("Puesto") or v.get("puesto") or "Puesto no especificado"
-        empresa = v.get("Nombre_Empresa") or v.get("empresa") or "Confidencial"
-        ubicacion = v.get("Ubicacion") or v.get("ubicacion") or "Santo Domingo Este"
+        empresa_raw = v.get("Nombre_Empresa") or v.get("empresa") or "Confidencial"
+        empresa = normalizar_empresa_resumida(empresa_raw, puesto=puesto)
+        ubicacion_raw = v.get("Ubicacion") or v.get("ubicacion") or "Santo Domingo"
+        ubicacion = normalizar_ubicacion_resumida(ubicacion_raw, ciudad_raw=v.get("ciudad"))
+        horario = normalizar_horario_resumido(horario)
+        sueldo_texto = normalizar_sueldo_resumido(v.get("salario_mostrado") or v.get("Sueldo_Texto"), num=sueldo_val)
+        telefono = normalizar_telefono_resumido(v.get("Telefono") or v.get("Numero_Telefono") or v.get("telefono"))
+
         url = v.get("URL") or v.get("url_oferta") or v.get("url") or ""
         url_postular = v.get("url_postular") or ""
         fecha_pub = v.get("Fecha_Publicacion") or v.get("fecha_publicacion") or ""
@@ -318,23 +377,32 @@ def insertar_vacantes_en_qdrant(
             "Nombre_Empresa": empresa,
             "Modalidad": modalidad,
             "Sueldo": sueldo_val,
-            "Sueldo_Texto": v.get("salario_mostrado") or v.get("Sueldo_Texto") or (f"RD$ {sueldo_val:,}" if sueldo_val else "No especificado"),
+            "Sueldo_Texto": sueldo_texto,
             "Horario": horario,
             "Ubicacion": ubicacion,
-            "Direccion": v.get("Direccion") or v.get("direccion_exacta") or v.get("direccion") or v.get("ciudad") or "Santo Domingo Este",
+            "Direccion": v.get("Direccion") or v.get("direccion_exacta") or v.get("direccion") or ubicacion,
             "latitud": v.get("latitud"),
             "longitud": v.get("longitud"),
+            "ubicacion_exacta": bool(v.get("ubicacion_exacta", False)),
+            "info_ubicacion": v.get("info_ubicacion") or ("No se encontraron coordenadas del sitio" if not v.get("ubicacion_exacta") else ubicacion),
             "sector": v.get("sector") or v.get("ciudad") or ubicacion,
             "Fecha_Publicacion": fecha_pub,
             "Fecha_Expiracion": fecha_exp,
             "Sexo": v.get("Sexo") or v.get("sexo") or "No especificado",
-            "Numero_Telefono": v.get("Numero_Telefono") or v.get("telefono") or "No especificado",
+            "Telefono": telefono,
+            "Numero_Telefono": telefono,
             "Email": v.get("Email") or v.get("email") or "No especificado",
             "Descripcion": desc_completa,
             "Beneficios": etiquetas,
             "Palabras_clave": palabras_clave,
             "URL": url,
-            "url_postular": url_postular
+            "url_postular": url_postular,
+            "formato_sueldo": v.get("formato_sueldo") or sueldo_texto,
+            "formato_empresa": v.get("formato_empresa") or empresa,
+            "formato_ubicacion": v.get("formato_ubicacion") or ubicacion,
+            "formato_horario": v.get("formato_horario") or horario,
+            "formato_telefono": v.get("formato_telefono") or telefono,
+            "formato_distancia": v.get("formato_distancia") or "No calculada"
         }
 
         puntos.append(PointStruct(id=point_id, vector=vector, payload=payload))

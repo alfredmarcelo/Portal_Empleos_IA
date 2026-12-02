@@ -97,3 +97,66 @@
     display: flex;
     cursor: pointer;
 }
+
+/* ============================================================
+   ESTADO VACÍO: Sin Información de Localización (Skill UI)
+   ============================================================ */
+.Mapa-Sin-Ubicacion {
+    width: 100%;
+    height: 100%;
+    min-height: 220px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    text-align: center;
+    background-color: var(--bg-secondary);
+    border-radius: 10px;
+    border: 1px dashed var(--border-color);
+    padding: 24px 20px;
+    box-sizing: border-box;
+    user-select: none;
+}
+
+.Mapa-Sin-Ubicacion-Icon-Wrap {
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    background-color: rgba(239, 68, 68, 0.1);
+    color: #ef4444;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    margin-bottom: 12px;
+    border: 1px solid rgba(239, 68, 68, 0.2);
+}
+
+.Mapa-Sin-Ubicacion-Titulo {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text-primary);
+    margin: 0 0 6px 0;
+    letter-spacing: -0.2px;
+}
+
+.Mapa-Sin-Ubicacion-Texto {
+    font-size: 13px;
+    color: var(--text-secondary);
+    line-height: 1.45;
+    margin: 0 0 14px 0;
+    max-width: 280px;
+}
+
+.Mapa-Sin-Ubicacion-Badge {
+    display: inline-flex;
+    align-items: center;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 12px;
+    border-radius: 20px;
+    background-color: rgba(239, 68, 68, 0.12);
+    color: #ef4444;
+    border: 1px solid rgba(239, 68, 68, 0.25);
+    letter-spacing: 0.3px;
+    text-transform: uppercase;
+}
