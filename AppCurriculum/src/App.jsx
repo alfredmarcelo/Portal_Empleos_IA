@@ -3,8 +3,17 @@ import "./App.css";
 import Main from "./FrontPanel/main.jsx";
 import Header from "./FrontPanel/header.jsx";
 import Registro_usuario_screen from "./FrontPanel/Registro_usuario_screen.jsx";
+import Crear_curriculum_wizard_screen from "./FrontPanel/Components/Crear_curriculum_wizard_screen.jsx";
 import { ThemeProvider } from "./FrontPanel/ThemeContext";
-import { AuthProvider } from "./FrontPanel/AuthContext";
+import { AuthProvider, useAuth } from "./FrontPanel/AuthContext";
+
+function RutaProtegidaWizard({ onNavigate }) {
+  const { estaAutenticado } = useAuth();
+  if (!estaAutenticado) {
+    return <Registro_usuario_screen onNavigate={onNavigate} />;
+  }
+  return <Crear_curriculum_wizard_screen onNavigate={onNavigate} />;
+}
 
 function normalizarRuta(path) {
   const clean = (path || "/").replace(/\/+$/, "");
@@ -37,6 +46,8 @@ function App() {
       <AuthProvider onNavigate={navigate}>
         {currentPath === "/registro" ? (
           <Registro_usuario_screen onNavigate={navigate} />
+        ) : currentPath === "/crear-curriculum" ? (
+          <RutaProtegidaWizard onNavigate={navigate} />
         ) : (
           <>
             <Header currentPath={currentPath} onNavigate={navigate} />

@@ -41,6 +41,8 @@ from cv_parser import router as cv_parser_route
 from curriculums_db import router as curriculums_route, init_curriculums_db
 from aplicacion_api import router as aplicacion_route, pav
 from correo_verificacion_api import router as correo_verificacion_route
+from usuarios_db import router as usuarios_route, init_usuarios_db
+from postulaciones_db import router as postulaciones_route, init_postulaciones_db
 
 def resolver_coordenadas(payload: dict) -> tuple:
     """
@@ -97,10 +99,14 @@ app.include_router(cv_parser_route)
 app.include_router(curriculums_route)
 app.include_router(aplicacion_route)
 app.include_router(correo_verificacion_route)
+app.include_router(usuarios_route)
+app.include_router(postulaciones_route)
 
-# Inicializar colección de currículums en MongoDB si está vacía
+# Inicializar colecciones en MongoDB
 try:
     init_curriculums_db()
+    init_usuarios_db()
+    init_postulaciones_db()
 except Exception as e:
     print(f"Aviso al conectar con MongoDB: {e}")
 
@@ -169,12 +175,19 @@ async def obtener_prompt_usuario(prompt: user_prompt):
             )
             payload['disponible_automatizacion'] = bool(match_json)
             if match_json:
+                if not payload.get("id_oferta") and match_json.get("id_oferta"):
+                    payload["id_oferta"] = str(match_json["id_oferta"])
                 if not payload.get("URL"):
                     payload["URL"] = match_json.get("url_oferta") or ""
                 if not payload.get("url_oferta"):
                     payload["url_oferta"] = match_json.get("url_oferta") or ""
                 if not payload.get("url_postular"):
                     payload["url_postular"] = match_json.get("url_postular") or ""
+            plat_payload = pav.detectar_plataforma_vacante(
+                url_vacante=payload.get("url_oferta") or payload.get("URL") or payload.get("url_postular"),
+                plataforma=payload.get("portal") or (match_json or {}).get("portal"),
+            )
+            payload['requiere_cedula'] = bool(plat_payload == "empleateya")
 
             vacantes_list.append({
                 "id": getattr(p, 'id', None),

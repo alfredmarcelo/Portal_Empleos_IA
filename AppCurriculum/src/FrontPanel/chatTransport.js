@@ -29,7 +29,7 @@ function buildCandidateUrls(endpoint, preferredBase = "") {
 /**
  * Ejecuta una petición JSON resiliente contra las URLs candidatas sin usar keepalive (evita límite de 64 KiB).
  */
-async function requestJsonWithFallback(endpoint, { method = "POST", bodyData = null, maxRounds = 4, onStatusChange = null, preferredBase = "" } = {}) {
+async function requestJsonWithFallback(endpoint, { method = "POST", bodyData = null, maxRounds = 4, onStatusChange = null, preferredBase = "", extraHeaders = {} } = {}) {
   const candidates = buildCandidateUrls(endpoint, preferredBase);
   let lastError = null;
 
@@ -44,7 +44,8 @@ async function requestJsonWithFallback(endpoint, { method = "POST", bodyData = n
           method,
           headers: {
             Accept: "application/json",
-            ...(bodyData !== null ? { "Content-Type": "application/json" } : {})
+            ...(bodyData !== null ? { "Content-Type": "application/json" } : {}),
+            ...extraHeaders
           },
           cache: "no-store"
         };
@@ -118,7 +119,8 @@ async function runAsyncJobWithPolling(
     fallbackDirectEndpoint = null,
     getProgressMessage = null,
     isImmediateDone = null,
-    preferBackendStage = false
+    preferBackendStage = false,
+    onJobStarted = null
   } = {}
 ) {
   try {
@@ -140,6 +142,13 @@ async function runAsyncJobWithPolling(
         return { data: await postToBackend(fallbackDirectEndpoint, bodyData, onStatusChange), usedBase: startRes.usedBase };
       }
       throw new Error("El servidor no devolvió job_id.");
+    }
+    if (typeof onJobStarted === "function") {
+      try {
+        onJobStarted(startData, startRes.usedBase);
+      } catch {
+        // Ignorar errores en callback informativo
+      }
     }
 
     const startedAt = Date.now();
@@ -219,9 +228,23 @@ export async function resolverVacanteJson(vacanteInfo) {
 }
 
 /**
+ * Obtiene el mapa cacheable de vacantes ya postuladas con éxito y bloqueadas de un usuario.
+ */
+export async function getPostulacionesUsuario(usuarioId) {
+  const { data } = await requestJsonWithFallback(
+    `/api/postulaciones/usuario/${encodeURIComponent(usuarioId)}`,
+    {
+      method: "GET",
+      maxRounds: 2
+    }
+  );
+  return data;
+}
+
+/**
  * Ejecuta Pruebas_aplicar_vacantes.py en segundo plano apuntando al link de la vacante seleccionada.
  */
-export async function postAplicarAutomatizacion(vacanteInfo, onStatusChange) {
+export async function postAplicarAutomatizacion(vacanteInfo, onStatusChange, { onJobStarted = null } = {}) {
   const { data, usedBase } = await runAsyncJobWithPolling(
     "/api/aplicar_automatico/start",
     "/api/aplicar_automatico/status",
@@ -229,15 +252,47 @@ export async function postAplicarAutomatizacion(vacanteInfo, onStatusChange) {
     onStatusChange,
     {
       pollIntervalMs: 800,
-      maxWaitMs: 120000,
+      maxWaitMs: 180000,
+      preferBackendStage: true,
+      onJobStarted,
       getProgressMessage: (elapsedSec) => {
-        if (elapsedSec >= 12) return "Inspeccionando formulario de postulación y generando captura...";
-        if (elapsedSec >= 4) return "Abriendo vacante en Playwright con sesión guardada...";
+        if (elapsedSec >= 18) return "Inspeccionando formulario de postulación y generando captura...";
+        if (elapsedSec >= 6) return "Verificando cuenta y abriendo vacante en Playwright...";
         return "Conectando con el enlace de la vacante...";
       }
     }
   );
   return { ...data, usedBase };
+}
+
+/**
+ * Consulta las automatizaciones actualmente en cola o ejecución para un usuario autenticado.
+ */
+export async function obtenerJobsAplicacionActivos(usuarioId) {
+  if (!usuarioId) return { ok: true, activos: [] };
+  const { data, usedBase } = await requestJsonWithFallback(
+    `/api/aplicar_automatico/activos/${encodeURIComponent(usuarioId)}`,
+    {
+      method: "GET",
+      maxRounds: 1
+    }
+  );
+  return { ...(data || {}), usedBase };
+}
+
+/**
+ * Consulta el estado puntual de un trabajo asíncrono de postulación automática.
+ */
+export async function consultarEstadoJobAplicacion(jobId, preferredBase = "") {
+  const { data, usedBase } = await requestJsonWithFallback(
+    `/api/aplicar_automatico/status/${encodeURIComponent(jobId)}`,
+    {
+      method: "GET",
+      maxRounds: 1,
+      preferredBase
+    }
+  );
+  return { ...(data || {}), usedBase };
 }
 
 /**
@@ -251,9 +306,312 @@ export async function postVerificarCorreoVacantes({ correo, password, headless =
     onStatusChange,
     {
       pollIntervalMs: 800,
-      maxWaitMs: 90000,
+      maxWaitMs: 170000,
       preferBackendStage: true
     }
   );
+  return data;
+}
+
+/**
+ * Consulta qué proveedores OAuth (Google / Microsoft) están configurados en el backend.
+ */
+export async function getProveedoresOAuth() {
+  const { data } = await requestJsonWithFallback("/api/correo_vacantes/oauth/providers", {
+    method: "GET",
+    maxRounds: 2
+  });
+  return data;
+}
+
+/**
+ * Inicia un flujo OAuth 2.0 PKCE en backend y devuelve { flow_id, auth_url, redirect_uri }.
+ */
+export async function iniciarOAuthCorreoVacantes({ proveedor = "google", correoPersonal, correoSugerido = "" }) {
+  const { data, usedBase } = await requestJsonWithFallback("/api/correo_vacantes/oauth/start", {
+    method: "POST",
+    bodyData: {
+      proveedor,
+      correo_personal: correoPersonal,
+      correo_sugerido: correoSugerido
+    },
+    maxRounds: 2
+  });
+  return { ...data, usedBase };
+}
+
+/**
+ * Consulta el estado de un flujo OAuth activo.
+ */
+export async function consultarEstadoOAuthCorreo(flowId, preferredBase = "") {
+  const { data } = await requestJsonWithFallback(`/api/correo_vacantes/oauth/status/${encodeURIComponent(flowId)}`, {
+    method: "GET",
+    maxRounds: 1,
+    preferredBase
+  });
+  return data;
+}
+
+/**
+ * Cancela un flujo OAuth pendiente si el usuario cerró la ventana de autorización.
+ */
+export async function cancelarOAuthCorreo(flowId, preferredBase = "") {
+  const { data } = await requestJsonWithFallback(`/api/correo_vacantes/oauth/cancel/${encodeURIComponent(flowId)}`, {
+    method: "POST",
+    maxRounds: 1,
+    preferredBase
+  });
+  return data;
+}
+
+/**
+ * Verifica disponibilidad de nombre_usuario y correo_personal en MongoDB Usuarios_App.
+ */
+export async function verificarDisponibilidadUsuario({ nombreUsuario, correoPersonal }) {
+  const { data } = await requestJsonWithFallback("/api/usuarios/disponibilidad", {
+    method: "POST",
+    bodyData: {
+      nombre_usuario: nombreUsuario,
+      correo_personal: correoPersonal
+    },
+    maxRounds: 2
+  });
+  return data;
+}
+
+/**
+ * Guarda el usuario registrado en la colección Usuarios de MongoDB (Usuarios_App).
+ */
+export async function registrarUsuarioMongo({
+  nombreUsuario,
+  nombres = "",
+  apellidos = "",
+  correoPersonal,
+  password,
+  correoVacantes,
+  telefonoWhatsapp = "",
+  urlLinkedin = "",
+  genero = "",
+  fechaNacimiento = "",
+  tipoDocumento = "",
+  numeroDocumento = "",
+  nacionalidad = "",
+  provincia = "",
+  ciudad = "",
+  categoriasInteres = [],
+  oauthProveedor = "",
+  oauthFlowId = ""
+}) {
+  const { data } = await requestJsonWithFallback("/api/usuarios/registro", {
+    method: "POST",
+    bodyData: {
+      nombre_usuario: nombreUsuario,
+      nombres,
+      apellidos,
+      correo_personal: correoPersonal,
+      password,
+      correo_vacantes: correoVacantes,
+      telefono_whatsapp: telefonoWhatsapp,
+      url_linkedin: urlLinkedin,
+      genero,
+      fecha_nacimiento: fechaNacimiento,
+      tipo_documento: tipoDocumento,
+      numero_documento: numeroDocumento,
+      nacionalidad,
+      provincia,
+      ciudad,
+      categorias_interes: Array.isArray(categoriasInteres) ? categoriasInteres : [],
+      oauth_proveedor: oauthProveedor,
+      oauth_flow_id: oauthFlowId
+    },
+    maxRounds: 2
+  });
+  return data;
+}
+
+/**
+ * Actualiza nombres, género, fecha de nacimiento, ubicación o categorías del usuario en MongoDB.
+ */
+export async function actualizarPerfilDatosUsuario(
+  usuarioId,
+  {
+    nombres,
+    apellidos,
+    genero,
+    fechaNacimiento,
+    tipoDocumento,
+    numeroDocumento,
+    nacionalidad,
+    provincia,
+    ciudad,
+    categoriasInteres,
+    telefonoWhatsapp,
+    urlLinkedin
+  }
+) {
+  const { data } = await requestJsonWithFallback(
+    `/api/usuarios/${encodeURIComponent(usuarioId)}/perfil_datos`,
+    {
+      method: "PUT",
+      bodyData: {
+        ...(nombres !== undefined ? { nombres } : {}),
+        ...(apellidos !== undefined ? { apellidos } : {}),
+        ...(genero !== undefined ? { genero } : {}),
+        ...(fechaNacimiento !== undefined ? { fecha_nacimiento: fechaNacimiento } : {}),
+        ...(tipoDocumento !== undefined ? { tipo_documento: tipoDocumento } : {}),
+        ...(numeroDocumento !== undefined ? { numero_documento: numeroDocumento } : {}),
+        ...(nacionalidad !== undefined ? { nacionalidad } : {}),
+        ...(provincia !== undefined ? { provincia } : {}),
+        ...(ciudad !== undefined ? { ciudad } : {}),
+        ...(categoriasInteres !== undefined ? { categorias_interes: categoriasInteres } : {}),
+        ...(telefonoWhatsapp !== undefined ? { telefono_whatsapp: telefonoWhatsapp } : {}),
+        ...(urlLinkedin !== undefined ? { url_linkedin: urlLinkedin } : {})
+      },
+      maxRounds: 2
+    }
+  );
+  return data;
+}
+
+/**
+ * Actualiza el correo para vacantes de un usuario ya registrado en MongoDB.
+ */
+export async function actualizarCorreoVacantesUsuario(
+  usuarioId,
+  { correoVacantes, oauthProveedor = "", oauthFlowId = "" }
+) {
+  const { data } = await requestJsonWithFallback(
+    `/api/usuarios/${encodeURIComponent(usuarioId)}/correo_vacantes`,
+    {
+      method: "PUT",
+      bodyData: {
+        correo_vacantes: correoVacantes,
+        oauth_proveedor: oauthProveedor,
+        oauth_flow_id: oauthFlowId
+      },
+      maxRounds: 2
+    }
+  );
+  return data;
+}
+
+/**
+ * Inicia sesión verificando email y contraseña en MongoDB Usuarios_App.
+ */
+export async function loginUsuarioMongo({ email, password }) {
+  const { data } = await requestJsonWithFallback("/api/usuarios/login", {
+    method: "POST",
+    bodyData: { email, password },
+    maxRounds: 2
+  });
+  return data;
+}
+
+/**
+ * Valida un token de sesión contra MongoDB y devuelve los datos vigentes del usuario.
+ */
+export async function obtenerUsuarioActual(token) {
+  const { data } = await requestJsonWithFallback("/api/usuarios/me", {
+    method: "GET",
+    maxRounds: 1,
+    extraHeaders: {
+      Authorization: `Bearer ${token}`
+    }
+  });
+  return data;
+}
+
+/**
+ * Inicia un flujo OAuth 2.0 de Google exclusivo para iniciar sesión.
+ */
+export async function iniciarLoginGoogleOAuth() {
+  const { data, usedBase } = await requestJsonWithFallback("/api/correo_vacantes/oauth/login/start", {
+    method: "POST",
+    maxRounds: 2
+  });
+  return { ...data, usedBase };
+}
+
+/**
+ * Envía las respuestas del wizard guiado para generar y guardar el CV con Ollama en MongoDB.
+ */
+export async function generarCurriculumDesdeEntrevista(payload) {
+  const { data } = await requestJsonWithFallback("/api/cv/generar_desde_entrevista", {
+    method: "POST",
+    bodyData: payload,
+    maxRounds: 2
+  });
+  return data;
+}
+
+/**
+ * Sube un archivo de CV propio (.pdf, .doc, .docx, .txt) para extracción y guardado en MongoDB.
+ */
+export async function subirCurriculumUsuario(
+  usuarioId,
+  file,
+  { mejorarIa = true, principal = true } = {}
+) {
+  const uid = encodeURIComponent(usuarioId || "default_user");
+  const endpoint = `/api/upload_cv?usuario_id=${uid}&mejorar_ia=${mejorarIa ? "true" : "false"}&principal=${principal ? "true" : "false"}`;
+  const candidates = buildCandidateUrls(endpoint);
+  let lastError = null;
+
+  for (const { url } of candidates) {
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const res = await fetch(url, {
+        method: "POST",
+        body: formData
+      });
+      if (res.ok) {
+        return await res.json();
+      }
+      let detail = `HTTP ${res.status}: ${res.statusText}`;
+      try {
+        const errJson = await res.json();
+        if (errJson?.detail) detail = errJson.detail;
+      } catch (_) {}
+      const httpErr = new Error(detail);
+      httpErr.status = res.status;
+      if (res.status >= 400 && res.status < 500) {
+        throw httpErr;
+      }
+      lastError = httpErr;
+    } catch (err) {
+      lastError = err;
+      if (err?.status >= 400 && err?.status < 500) {
+        throw err;
+      }
+    }
+  }
+
+  throw lastError || new Error("No se pudo subir el currículum al servidor.");
+}
+
+/**
+ * Obtiene el estado de plataformas y banderas de datos requeridos del usuario en MongoDB.
+ */
+export async function obtenerEstadoPlataformasUsuario(usuarioId) {
+  const { data } = await requestJsonWithFallback(
+    `/api/usuarios/${encodeURIComponent(usuarioId)}/plataformas`,
+    {
+      method: "GET",
+      maxRounds: 1
+    }
+  );
+  return data;
+}
+
+/**
+ * Obtiene la lista de currículums almacenados del usuario desde MongoDB.
+ */
+export async function obtenerCurriculumsUsuario(usuarioId = "default_user") {
+  const uid = encodeURIComponent((usuarioId || "default_user").trim() || "default_user");
+  const { data } = await requestJsonWithFallback(`/api/curriculums?usuario_id=${uid}`, {
+    method: "GET",
+    maxRounds: 2
+  });
   return data;
 }

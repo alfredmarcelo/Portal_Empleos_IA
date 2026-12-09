@@ -1,9 +1,11 @@
 import asyncio
+import re
 import time
 import uuid
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Any, Optional, List, Dict
+from curriculums_db import db_get_curriculum, db_list_curriculums
 from chat_ollama import (
     query_ollama,
     DEFAULT_MODEL,
@@ -51,6 +53,8 @@ class prompt(BaseModel):
     system_prompt: Optional[str] = None
     messages: Optional[List[Dict[str, Any]]] = None
     model: Optional[str] = None
+    usuario_id: Optional[str] = None
+    cv_id: Optional[str] = None
 
 def formatear_datos_vacante(vacante: Any) -> str:
     """Convierte un objeto/diccionario de vacante en un texto formateado con sus campos."""
@@ -88,6 +92,100 @@ def formatear_datos_vacante(vacante: Any) -> str:
             f"- Requisitos: {req_texto}"
         )
     return str(vacante)
+
+def _seleccionar_cv_rapido_chat(cvs: List[Dict[str, Any]], vacante: Any, contexto_vacante_texto: str = "") -> Dict[str, Any]:
+    """Elige instantáneamente (sin I/O externo) el CV más afín a la vacante o el principal."""
+    principal = next((c for c in cvs if c.get("principal") is True), None) or cvs[0]
+    p = vacante.get("payload", vacante) if isinstance(vacante, dict) else {}
+    texto_vac = " ".join([
+        str(p.get("Puesto") or p.get("puesto") or ""),
+        str(p.get("Descripcion") or p.get("descripcion") or ""),
+        contexto_vacante_texto or "",
+    ]).lower()
+    tokens = {
+        t for t in re.findall(r"[a-záéíóúñ]{4,}", texto_vac)
+        if t not in ("para", "santo", "domingo", "trabajo", "area", "área", "puesto", "empresa")
+    }
+    if not tokens or len(cvs) <= 1:
+        return principal
+
+    mejor_cv = principal
+    mejor_score = 0
+    for cv in cvs:
+        d = cv.get("datos") or {}
+        blob = " ".join([
+            str(cv.get("nombre") or ""),
+            str(cv.get("profesion") or d.get("profesionTitulo") or ""),
+            str(d.get("resumen") or ""),
+            " ".join(str(x) for x in (d.get("habilidades") or [])),
+            " ".join(str(ed.get("titulo") if isinstance(ed, dict) else ed) for ed in (d.get("educacion") or [])),
+            " ".join(str(ex.get("puesto") if isinstance(ex, dict) else ex) for ex in (d.get("experiencia") or [])),
+        ]).lower()
+        score = sum(1 for t in tokens if t in blob)
+        if score > mejor_score:
+            mejor_score = score
+            mejor_cv = cv
+    return mejor_cv
+
+
+def _obtener_contexto_cv_chat(
+    usuario_id: Optional[str],
+    cv_id: Optional[str],
+    vacante: Any,
+    contexto_vacante_texto: str = "",
+) -> str:
+    """Construye un resumen laboral del CV seleccionado (o elegido automáticamente) para el prompt del chat."""
+    uid = str(usuario_id or "").strip()
+    if not uid or uid == "default_user":
+        return ""
+    try:
+        cv_sel = None
+        cv_id_limpio = str(cv_id or "").strip()
+        modo_auto = not cv_id_limpio or cv_id_limpio.lower() in ("automatico", "auto")
+        if not modo_auto:
+            cv_sel = db_get_curriculum(cv_id_limpio, uid)
+        if not cv_sel:
+            cvs = db_list_curriculums(uid)
+            if not cvs:
+                return ""
+            cv_sel = _seleccionar_cv_rapido_chat(cvs, vacante, contexto_vacante_texto)
+            etiqueta = "Currículum elegido automáticamente según la vacante/principal"
+        else:
+            etiqueta = "Currículum seleccionado manualmente por el usuario"
+
+        datos = cv_sel.get("datos") or {}
+        nombre_cv = cv_sel.get("nombre") or "Currículum"
+        profesion = datos.get("profesionTitulo") or cv_sel.get("profesion") or "No especificada"
+        resumen = str(datos.get("resumen") or "").strip()[:450]
+        habilidades = ", ".join(str(h) for h in (datos.get("habilidades") or [])[:12] if str(h).strip())
+        educacion = "; ".join(
+            f"{ed.get('titulo', '')} ({ed.get('institucion', '')})".strip(" ()")
+            if isinstance(ed, dict) else str(ed)
+            for ed in (datos.get("educacion") or [])[:4]
+            if ed
+        )
+        experiencia = "; ".join(
+            f"{ex.get('puesto', '')} en {ex.get('empresa', '')}".strip()
+            if isinstance(ex, dict) else str(ex)
+            for ex in (datos.get("experiencia") or [])[:4]
+            if ex
+        )
+        lineas = [
+            f"{etiqueta}: {nombre_cv}",
+            f"- Área / Título profesional: {profesion}",
+        ]
+        if resumen:
+            lineas.append(f"- Resumen profesional: {resumen}")
+        if habilidades:
+            lineas.append(f"- Habilidades: {habilidades}")
+        if educacion:
+            lineas.append(f"- Educación: {educacion}")
+        if experiencia:
+            lineas.append(f"- Experiencia: {experiencia}")
+        return "\n".join(lineas)
+    except Exception:
+        return ""
+
 
 def _preparar_chat(usuario_respuesta: prompt):
     """Extrae el prompt, valida confidencialidad y construye los mensajes del sistema e historial."""
@@ -130,6 +228,15 @@ def _preparar_chat(usuario_respuesta: prompt):
     )
     if contexto_vacante_texto:
         system_content += f"\n\nContexto de la vacante seleccionada:\n{contexto_vacante_texto}"
+
+    contexto_cv_texto = _obtener_contexto_cv_chat(
+        usuario_id=usuario_respuesta.usuario_id,
+        cv_id=usuario_respuesta.cv_id,
+        vacante=usuario_respuesta.vacante,
+        contexto_vacante_texto=contexto_vacante_texto,
+    )
+    if contexto_cv_texto:
+        system_content += f"\n\nPerfil profesional / Currículum activo del usuario:\n{contexto_cv_texto}"
 
     messages = [{"role": "system", "content": system_content}]
 

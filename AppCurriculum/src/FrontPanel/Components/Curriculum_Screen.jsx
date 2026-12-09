@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
 import "./Styles/Curriculum_Styles.css";
+import { useAuth } from "../AuthContext";
 import { IoDocumentTextOutline, IoPersonOutline, IoMailOutline, IoCallOutline, IoLocationOutline, IoBriefcaseOutline, IoSchoolOutline, IoSparklesOutline, IoStarOutline, IoStar, IoLanguageOutline, IoRibbonOutline, IoCodeSlashOutline, IoLinkOutline } from "react-icons/io5";
 import { FiPlus, FiTrash2, FiCopy, FiDownload, FiCheck, FiX, FiUploadCloud, FiSave, FiRotateCcw } from "react-icons/fi";
 import { SiMongodb } from "react-icons/si";
@@ -74,7 +75,29 @@ function ordenarCronologicoInverso(lista) {
     });
 }
 
-export default function Curriculum_screen() {
+export default function Curriculum_screen({ onNavigate = null, onCloseSection = null }) {
+    const { usuario } = useAuth();
+    const usuarioId = usuario?.usuario_id || "default_user";
+    const conUsuarioId = (path) => {
+        const sep = path.includes("?") ? "&" : "?";
+        return `${path}${sep}usuario_id=${encodeURIComponent(usuarioId)}`;
+    };
+    const notificarCurriculumsActualizados = () => {
+        if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("autoempleo:curriculums-updated"));
+        }
+    };
+
+    const abrirAsistenteCv = () => {
+        if (onCloseSection) onCloseSection();
+        if (onNavigate) {
+            onNavigate("/crear-curriculum");
+        } else {
+            window.history.pushState({}, "", "/crear-curriculum");
+            window.dispatchEvent(new PopStateEvent("popstate"));
+        }
+    };
+
     const defaultCv = useRef(generarCvVacio()).current;
     const [curriculums, setCurriculums] = useState([defaultCv]);
     const [selectedCvId, setSelectedCvId] = useState(defaultCv.id);
@@ -92,21 +115,25 @@ export default function Curriculum_screen() {
     const [showOptionalSections, setShowOptionalSections] = useState(false);
     const fileInputRef = useRef(null);
 
-    // Cargar currículums de los usuarios desde MongoDB al iniciar
+    // Cargar currículums del usuario autenticado desde MongoDB
     useEffect(() => {
         let isMounted = true;
         const cargarDeMongo = async () => {
-            const data = await apiFetch("/api/curriculums");
+            const data = await apiFetch(conUsuarioId("/api/curriculums"));
             if (!isMounted) return;
             if (data && Array.isArray(data.curriculums) && data.curriculums.length > 0) {
                 setCurriculums(data.curriculums);
                 const principal = data.curriculums.find(c => c.principal);
                 setSelectedCvId(principal ? principal.id : data.curriculums[0].id);
+            } else {
+                const vacio = generarCvVacio();
+                setCurriculums([vacio]);
+                setSelectedCvId(vacio.id);
             }
         };
         cargarDeMongo();
         return () => { isMounted = false; };
-    }, []);
+    }, [usuarioId]);
 
     const listaCurriculums = Array.isArray(curriculums) ? curriculums : [];
     const cvActual = listaCurriculums.find(cv => String(cv?.id) === String(selectedCvId)) || listaCurriculums[0] || defaultCv;
@@ -222,15 +249,16 @@ export default function Curriculum_screen() {
         setIsSaving(true);
         setDbStatus("Guardando en MongoDB...");
         try {
-            const res = await apiFetch(`/api/curriculums/${cvActual.id}`, {
+            const res = await apiFetch(conUsuarioId(`/api/curriculums/${cvActual.id}`), {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(cvActual)
+                body: JSON.stringify({ ...cvActual, usuario_id: usuarioId })
             });
             setDbStatus("MongoDB sincronizado");
             setHasUnsavedChanges(false);
             setSaveSuccess(true);
             setBeautifyInfo(null);
+            notificarCurriculumsActualizados();
             setTimeout(() => setSaveSuccess(false), 2500);
         } catch (err) {
             console.error("Error al guardar currículum:", err);
@@ -251,7 +279,7 @@ export default function Curriculum_screen() {
         };
         window.addEventListener("keydown", handleKeyDown);
         return () => window.removeEventListener("keydown", handleKeyDown);
-    }, [cvActual, isSaving]);
+    }, [cvActual, isSaving, usuarioId]);
 
     // Actualizador central de memoria local (sin auto-guardado en tiempo real)
     const actualizarCvActual = (actualizador) => {
@@ -288,9 +316,9 @@ export default function Curriculum_screen() {
             const isBrowser = typeof window !== "undefined";
             const hostname = isBrowser ? window.location.hostname : "127.0.0.1";
             const endpoints = [
-                "/api/upload_cv",
-                `http://127.0.0.1:8000/api/upload_cv`,
-                `http://${hostname}:8000/api/upload_cv`
+                conUsuarioId("/api/upload_cv"),
+                conUsuarioId("http://127.0.0.1:8000/api/upload_cv"),
+                conUsuarioId(`http://${hostname}:8000/api/upload_cv`)
             ];
 
             let result = null;
@@ -317,6 +345,7 @@ export default function Curriculum_screen() {
                     return [cvData, ...filtrados];
                 });
                 setSelectedCvId(cvData.id);
+                notificarCurriculumsActualizados();
             } else {
                 throw new Error("No se pudo estructurar el CV.");
             }
@@ -440,14 +469,15 @@ export default function Curriculum_screen() {
         setCurriculums(prev => [nuevo, ...(Array.isArray(prev) ? prev : [])]);
         setSelectedCvId(nuevo.id);
 
-        const res = await apiFetch("/api/curriculums", {
+        const res = await apiFetch(conUsuarioId("/api/curriculums"), {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(nuevo)
+            body: JSON.stringify({ ...nuevo, usuario_id: usuarioId })
         });
         if (res && res.curriculum) {
             setCurriculums(prev => (Array.isArray(prev) ? prev : []).map(c => c.id === nuevo.id ? res.curriculum : c));
             setSelectedCvId(res.curriculum.id);
+            notificarCurriculumsActualizados();
         }
     };
 
@@ -462,14 +492,15 @@ export default function Curriculum_screen() {
         setCurriculums(prev => [...(Array.isArray(prev) ? prev : []), copia]);
         setSelectedCvId(copia.id);
 
-        const res = await apiFetch("/api/curriculums", {
+        const res = await apiFetch(conUsuarioId("/api/curriculums"), {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(copia)
+            body: JSON.stringify({ ...copia, usuario_id: usuarioId })
         });
         if (res && res.curriculum) {
             setCurriculums(prev => (Array.isArray(prev) ? prev : []).map(c => c.id === copia.id ? res.curriculum : c));
             setSelectedCvId(res.curriculum.id);
+            notificarCurriculumsActualizados();
         }
     };
 
@@ -481,9 +512,10 @@ export default function Curriculum_screen() {
         setCurriculums(restantes);
         setSelectedCvId(restantes[0]?.id);
 
-        await apiFetch(`/api/curriculums/${idAEliminar}`, {
+        await apiFetch(conUsuarioId(`/api/curriculums/${idAEliminar}`), {
             method: "DELETE"
         });
+        notificarCurriculumsActualizados();
     };
 
     const marcarPrincipal = async () => {
@@ -491,9 +523,10 @@ export default function Curriculum_screen() {
             ...cv, principal: String(cv?.id) === String(selectedCvId)
         })));
 
-        await apiFetch(`/api/curriculums/${selectedCvId}/principal`, {
+        await apiFetch(conUsuarioId(`/api/curriculums/${selectedCvId}/principal`), {
             method: "PUT"
         });
+        notificarCurriculumsActualizados();
     };
 
     const exportarCv = () => {
@@ -1164,6 +1197,16 @@ ${docPreview.innerHTML}
                             )}
                         </div>
                         <div className="editor-toolbar-actions">
+                            <button
+                                type="button"
+                                className="btn-beautify-cv"
+                                onClick={abrirAsistenteCv}
+                                disabled={isBeautifying || isSaving}
+                                title="Responder preguntas guiadas paso a paso para crear un CV con IA"
+                            >
+                                <IoSparklesOutline size={14} />
+                                <span>Asistente IA</span>
+                            </button>
                             <button
                                 type="button"
                                 className={`btn-beautify-cv ${isBeautifying ? "beautifying" : ""}`}

@@ -61,7 +61,7 @@ logger = logging.getLogger("BuscadorDatosIA")
 # ==========================================
 # Configuración y Variables de Entorno
 # ==========================================
-SEARXNG_URL = os.getenv("SEARXNG_URL", "http://localhost:8080").rstrip("/")
+SEARXNG_URL = os.getenv("SEARXNG_URL", "http://localhost:1597").rstrip("/")
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
 DEFAULT_MODEL = os.getenv("OLLAMA_MODEL", "maternion/ling-3.0-tiny:8b")
 DEFAULT_LANGUAGE = "es"

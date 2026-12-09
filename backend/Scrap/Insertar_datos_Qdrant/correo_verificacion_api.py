@@ -29,6 +29,12 @@ DEFAULT_OLLAMA_MODEL = os.getenv("OLLAMA_EMAIL_MODEL", "maternion/ling-3.0-tiny:
 
 router = APIRouter(prefix="/api/correo_vacantes", tags=["Verificación Correo Vacantes"])
 
+try:
+    from oauth_correo import oauth_router  # noqa: E402
+    router.include_router(oauth_router)
+except Exception as _oauth_err:
+    logger.warning("No se pudo montar oauth_router: %s", _oauth_err)
+
 _JOBS_CORREO: Dict[str, Dict[str, Any]] = {}
 _JOB_TTL_SECONDS = 1800
 
@@ -80,6 +86,14 @@ PATRONES_BLOQUEO_VERIFICACION = (
     "no hemos podido iniciar sesión",
     "approve sign in",
     "aprueba el inicio de sesión",
+    "solo un paso más para comprobar que es usted",
+    "comprobar que es usted",
+    "código de verificación",
+    "código de un solo uso",
+    "one-time code",
+    "code sent to",
+    "autenticación multifactor",
+    "multi-factor authentication",
 )
 
 PATRONES_CREDENCIALES_INVALIDAS = (
@@ -103,6 +117,8 @@ PATRONES_CREDENCIALES_INVALIDAS = (
     "tu cuenta ha sido inhabilitada",
     "introduce una contraseña válida",
     "enter a valid email",
+    "no pudimos encontrar una cuenta de microsoft",
+    "intente volver a escribir los detalles",
 )
 
 
@@ -224,6 +240,7 @@ async def _inspeccionar_pagina_correo(page) -> Dict[str, Any]:
                 if (el.id) selector = `#${CSS.escape(el.id)}`;
                 else if (el.name) selector = `${el.tagName.toLowerCase()}[name="${el.name}"]`;
                 else if (el.type === "submit") selector = `${el.tagName.toLowerCase()}[type="submit"]`;
+                else if (text) selector = `${el.tagName.toLowerCase()}:has-text("${text.replace(/"/g, " ")}")`;
                 else selector = el.tagName.toLowerCase();
                 botones.push({
                     selector,
@@ -417,7 +434,7 @@ async def _consultar_ia_navegacion(
     prompt_usuario = f"Estado DOM actual:\n{json.dumps(resumen_dom, ensure_ascii=False)}"
 
     try:
-        async with httpx.AsyncClient(timeout=18.0) as client:
+        async with httpx.AsyncClient(timeout=28.0) as client:
             modelo = await _seleccionar_modelo_ia_async(client)
             resp = await client.post(
                 f"{OLLAMA_URL}/api/chat",
@@ -537,8 +554,19 @@ async def _llenar_campo_visible(page, selector: str, valor: str) -> bool:
 async def _pulsar_boton_seguro(page, selector_boton: str, campo_selector: str = "") -> bool:
     """Intenta enviar el formulario con el botón indicado o presionando Enter en el campo."""
     selectores_extra = []
-    if selector_boton:
+    if selector_boton and (selector_boton or "").strip() not in ("button", "div", "span"):
         selectores_extra.append(selector_boton)
+    elif selector_boton:
+        # Selector de tag desnudo: ambiguo. Probar submit/texto antes del tag genérico.
+        selectores_extra.extend([
+            "button[type='submit']",
+            "button:has-text('siguiente')",
+            "button:has-text('next')",
+            "button:has-text('continuar')",
+            "button:has-text('iniciar sesión')",
+            "button:has-text('acceder')",
+            "button",
+        ])
     selectores_extra.extend([
         "#passwordNext button",
         "#passwordNext",
@@ -643,6 +671,44 @@ async def _verificar_acceso_correo_playwright(
                         "pasos": pasos_log,
                     }
 
+                # Si el proveedor ofrece alternar a "usar contraseña" (p. ej. Outlook pide
+                # primero verificar el correo con código), tomar esa vía determinísticamente.
+                boton_alt = next(
+                    (
+                        b for b in (snap.get("botones") or [])
+                        if any(
+                            k in (b.get("text") or "").lower()
+                            for k in ("usar la contraseña", "usar contraseña", "use a password", "use your password")
+                        )
+                    ),
+                    None,
+                )
+                if boton_alt:
+                    _emit_stage(f"{proveedor} ofrece continuar con contraseña; seleccionando esa vía...")
+                    alt_txt = (boton_alt.get("text") or "").strip()
+                    alt_click_ok = False
+                    try:
+                        # Prefiere ARIA role button (los enlaces tipo <span role=button> no
+                        # responden bien a :has-text cuando hay spans anidados).
+                        rb = page.get_by_role("button", name=re.compile(re.escape(alt_txt), re.I)).first
+                        if await rb.count() > 0:
+                            await rb.click(timeout=5000)
+                            alt_click_ok = True
+                    except Exception:
+                        pass
+                    if not alt_click_ok:
+                        try:
+                            alt_loc = page.locator(boton_alt.get("selector") or "").locator("visible=true").last
+                            if await alt_loc.count() > 0:
+                                await alt_loc.click(timeout=5000)
+                                alt_click_ok = True
+                        except Exception:
+                            pass
+                    if alt_click_ok:
+                        pasos_log.append(f"Paso {paso}: clic en '{alt_txt}'")
+                        await page.wait_for_timeout(2800)
+                        continue
+
                 _emit_stage(f"La IA está analizando el acceso en {proveedor} (paso {paso})...")
                 decision_ia, modelo_step = await _consultar_ia_navegacion(
                     snap,
@@ -701,6 +767,7 @@ async def _verificar_acceso_correo_playwright(
                         if await _llenar_campo_visible(page, sel_in, correo):
                             correo_ingresado = True
                             await _pulsar_boton_seguro(page, sel_btn, sel_in)
+                            pasos_log.append(f"Paso {paso}: correo ingresado en {sel_in}, clic {sel_btn or 'enter'}")
                             await page.wait_for_timeout(2600)
                             continue
 
@@ -714,6 +781,7 @@ async def _verificar_acceso_correo_playwright(
                         if await _llenar_campo_visible(page, sel_in, password):
                             password_ingresada = True
                             await _pulsar_boton_seguro(page, sel_btn, sel_in)
+                            pasos_log.append(f"Paso {paso}: contraseña ingresada en {sel_in}, clic {sel_btn or 'enter'}")
                             await page.wait_for_timeout(3200)
                             continue
 
@@ -721,6 +789,7 @@ async def _verificar_acceso_correo_playwright(
                     sel_btn = decision.get("selector_boton") or heur.get("selector_boton") or ""
                     if sel_btn:
                         await _pulsar_boton_seguro(page, sel_btn)
+                        pasos_log.append(f"Paso {paso}: clic en {sel_btn}")
                         await page.wait_for_timeout(2400)
                         continue
 
@@ -731,6 +800,7 @@ async def _verificar_acceso_correo_playwright(
                         if await _llenar_campo_visible(page, heur["selector_input"], correo):
                             correo_ingresado = True
                             await _pulsar_boton_seguro(page, heur["selector_boton"], heur["selector_input"])
+                            pasos_log.append(f"Paso {paso}: [heur] correo ingresado en {heur['selector_input']}")
                             await page.wait_for_timeout(2600)
                             continue
                     if heur["accion"] == "ingresar_password" and heur["selector_input"]:
@@ -738,13 +808,16 @@ async def _verificar_acceso_correo_playwright(
                         if await _llenar_campo_visible(page, heur["selector_input"], password):
                             password_ingresada = True
                             await _pulsar_boton_seguro(page, heur["selector_boton"], heur["selector_input"])
+                            pasos_log.append(f"Paso {paso}: [heur] contraseña ingresada en {heur['selector_input']}")
                             await page.wait_for_timeout(3200)
                             continue
                     if heur["accion"] == "clic_boton" and heur["selector_boton"]:
                         await _pulsar_boton_seguro(page, heur["selector_boton"])
+                        pasos_log.append(f"Paso {paso}: [heur] clic en {heur['selector_boton']}")
                         await page.wait_for_timeout(2400)
                         continue
 
+                pasos_log.append(f"Paso {paso}: sin acción (IA='{accion or 'n/d'}', heur='{heur['accion']}')")
                 await page.wait_for_timeout(1800)
 
             snap_final = await _inspeccionar_pagina_correo(page)
@@ -790,7 +863,7 @@ async def _ejecutar_job_verificacion(job_id: str, correo: str, password: str, he
                 headless=headless,
                 on_stage=_update_stage,
             ),
-            timeout=75.0,
+            timeout=150.0,
         )
         job["status"] = "done"
         job["ok"] = bool(res.get("ok"))
@@ -799,6 +872,7 @@ async def _ejecutar_job_verificacion(job_id: str, correo: str, password: str, he
         job["motivo"] = res.get("motivo") or ""
         job["modelo_ia"] = res.get("modelo_ia")
         job["url_final"] = res.get("url_final") or ""
+        job["pasos"] = res.get("pasos") or []
         job["etapa"] = job["motivo"]
     except asyncio.TimeoutError:
         job["status"] = "done"
@@ -839,6 +913,7 @@ async def iniciar_verificacion_correo(req: VerificarCorreoRequest):
         "motivo": "",
         "modelo_ia": None,
         "url_final": "",
+        "pasos": [],
         "created_at": time.time(),
     }
 

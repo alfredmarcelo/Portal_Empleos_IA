@@ -36,7 +36,10 @@ import correos_pruebas as cp  # noqa: E402
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
 APP_FRONTEND_URL = os.getenv("APP_FRONTEND_URL", "http://localhost:5173")
 DEFAULT_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_trabajosdiarios.json")
+EMPLEATEYA_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_empleateya.json")
+CATALOGOS_VACANTES_DEFAULT = (DEFAULT_VACANTES_JSON, EMPLEATEYA_VACANTES_JSON)
 TRABAJOSDIARIOS_BASE = pru.TRABAJOSDIARIOS_BASE
+EMPLEATEYA_BASE = "https://empleateya.mt.gob.do"
 SCREENSHOTS_DIR = pru.SCREENSHOTS_DIR
 CAMPOS_EXCLUSION_SALARIO = (
     "pretension_salarial",
@@ -146,17 +149,19 @@ async def exportar_cv_principal_app_pdf(
     cv: Dict[str, Any],
     ruta_pdf: str,
     reporte: Dict[str, Any],
+    usuario_id: str = "default_user",
 ) -> Dict[str, Any]:
     """
     Exporta a PDF el CV propio de la app guardado en MongoDB con la estrellita (`principal=True`),
-    capturando directamente la vista renderizada de la app (`http://localhost:5173`) en su formato
-    activo (`harvard` / `cronologico` / `funcional`) con respaldo exacto formato Harvard.
+    capturando directamente la vista renderizada de la app (`http://localhost:5173`) cuando aplica
+    o generando el HTML formato Harvard con los datos exactos del usuario desde MongoDB.
     """
     import html as html_lib
 
     os.makedirs(os.path.dirname(os.path.abspath(ruta_pdf)), exist_ok=True)
     formato = (cv.get("formato") or "harvard").lower()
     info: Dict[str, Any] = {
+        "usuario_id": usuario_id,
         "cv_id": cv.get("cv_id"),
         "cv_nombre": cv.get("cv_nombre"),
         "principal": cv.get("principal", False),
@@ -165,59 +170,62 @@ async def exportar_cv_principal_app_pdf(
         "ruta_pdf": ruta_pdf,
     }
 
-    # 1) Intentar renderizar y extraer directamente desde la app AutoEmpleo en ejecución
-    app_page = await context.new_page()
-    try:
-        await app_page.goto(APP_FRONTEND_URL, wait_until="domcontentloaded", timeout=8000)
-        await app_page.wait_for_timeout(1200)
-        nav_cv = app_page.locator(".Nav-Section-Item:has-text('Curriculum')").first
-        if await nav_cv.count() > 0:
-            await nav_cv.click()
-            await app_page.wait_for_selector(".preview-document", timeout=8000)
-            await app_page.wait_for_timeout(800)
+    # 1) Intentar renderizar desde la app en ejecución solo para usuario default (evitar mezclar sesiones)
+    if (usuario_id or "default_user") == "default_user":
+        app_page = await context.new_page()
+        try:
+            await app_page.goto(APP_FRONTEND_URL, wait_until="domcontentloaded", timeout=8000)
+            await app_page.wait_for_timeout(1200)
+            nav_cv = app_page.locator(".Nav-Section-Item:has-text('Curriculum')").first
+            if await nav_cv.count() > 0:
+                await nav_cv.click()
+                await app_page.wait_for_selector(".preview-document", timeout=8000)
+                await app_page.wait_for_timeout(800)
 
-            # Asegurar que el CV marcado como Principal (estrellita) quede seleccionado
-            principal_item = app_page.locator(".item_curriculum:has(.item_curriculum_tag)").first
-            if await principal_item.count() > 0:
-                await principal_item.click()
-                await app_page.wait_for_timeout(400)
+                # Asegurar que el CV marcado como Principal (estrellita) quede seleccionado
+                principal_item = app_page.locator(".item_curriculum:has(.item_curriculum_tag)").first
+                if await principal_item.count() > 0:
+                    await principal_item.click()
+                    await app_page.wait_for_timeout(400)
 
-            await _capturar(app_page, "apply_00_cv_principal_app.png", reporte)
+                await _capturar(app_page, "apply_00_cv_principal_app.png", reporte)
 
-            doc_data = await app_page.evaluate(
-                """() => {
-                    const doc = document.querySelector(".preview-document");
-                    if (!doc) return null;
-                    let css = "";
-                    for (const sheet of document.styleSheets) {
-                        try {
-                            for (const rule of sheet.cssRules) css += rule.cssText + "\\n";
-                        } catch (e) {}
-                    }
-                    return { outerHTML: doc.outerHTML, className: doc.className, css };
-                }"""
-            )
-            if doc_data and doc_data.get("outerHTML"):
-                clean_html = f"""<!doctype html>
+                doc_data = await app_page.evaluate(
+                    """() => {
+                        const doc = document.querySelector(".preview-document");
+                        if (!doc) return null;
+                        let css = "";
+                        for (const sheet of document.styleSheets) {
+                            try {
+                                for (const rule of sheet.cssRules) css += rule.cssText + "\\n";
+                            } catch (e) {}
+                        }
+                        return { outerHTML: doc.outerHTML, className: doc.className, css };
+                    }"""
+                )
+                if doc_data and doc_data.get("outerHTML"):
+                    clean_html = f"""<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><style>
 {doc_data["css"]}
 @page {{ size: letter portrait; margin: 12mm 15mm; }}
 html, body {{ margin: 0 !important; padding: 0 !important; background: #fff !important; }}
 .preview-document {{ width: 100% !important; max-width: 100% !important; box-shadow: none !important; margin: 0 !important; padding: 0 !important; border: 0 !important; }}
 </style></head><body>{doc_data["outerHTML"]}</body></html>"""
-                pdf_page = await context.new_page()
-                try:
-                    await pdf_page.set_content(clean_html, wait_until="load")
-                    await pdf_page.pdf(path=ruta_pdf, format="Letter", print_background=True)
-                    info["origen_pdf"] = "app_en_vivo_cv_principal_estrellita"
-                    info["clase_documento"] = doc_data.get("className")
-                    return info
-                finally:
-                    await pdf_page.close()
-    except Exception as e:
-        info["aviso_app"] = f"No se pudo renderizar desde {APP_FRONTEND_URL} ({e}); usando plantilla Harvard de la app."
-    finally:
-        await app_page.close()
+                    pdf_page = await context.new_page()
+                    try:
+                        await pdf_page.set_content(clean_html, wait_until="load")
+                        await pdf_page.pdf(path=ruta_pdf, format="Letter", print_background=True)
+                        info["origen_pdf"] = "app_en_vivo_cv_principal_estrellita"
+                        info["clase_documento"] = doc_data.get("className")
+                        return info
+                    finally:
+                        await pdf_page.close()
+        except Exception as e:
+            info["aviso_app"] = f"No se pudo renderizar desde {APP_FRONTEND_URL} ({e}); usando plantilla Harvard de la app."
+        finally:
+            await app_page.close()
+    else:
+        info["origen_pdf"] = "perfil_usuario_mongodb_harvard"
 
     # 2) Respaldo exacto con los estilos Harvard oficiales de Curriculum_Screen.jsx y datos de MongoDB
     esc = lambda v: html_lib.escape(str(v or ""))
@@ -311,9 +319,11 @@ async def extraer_campos_formulario_rich(
 
             const ignora = (el) => {
                 if (!excluirBuscador) return false;
+                if (/alerttoggle|filtro|filter|buscador|search/i.test((el.id || "") + " " + (el.name || ""))) return true;
                 const f = el.closest("form");
-                if (f && (/ofertas-trabajo|membresia|alertas-busqueda/i.test(f.action || ""))) return true;
-                if (el.closest("#shareJobModal, #navNotifConfirmBorrarModal, header, nav, footer")) return true;
+                if (f && (/ofertas-trabajo|membresia|alertas-busqueda|buscar|search/i.test(f.action || ""))) return true;
+                if (!f && el.type === "checkbox") return true;
+                if (el.closest("#shareJobModal, #navNotifConfirmBorrarModal, header, nav, footer, .filtros, #filtros, [class*='filter' i], [id*='alert' i]")) return true;
                 return false;
             };
 
@@ -592,35 +602,189 @@ async def _capturar(page, nombre: str, reporte: Dict[str, Any], full_page: bool 
     return ruta
 
 
-async def asegurar_sesion_trabajosdiarios(context, page, headless: bool) -> Tuple[bool, str]:
-    """Comprueba si la sesión de TrabajosDiarios sigue viva o autentica con Prueba_registrar_usuario."""
-    await page.goto(f"{TRABAJOSDIARIOS_BASE}/candidatos/dashboard", wait_until="domcontentloaded", timeout=25000)
-    await page.wait_for_timeout(1200)
-    bloqueo = await pru.detectar_bloqueo_antibot(page)
-    if bloqueo:
-        return False, f"Bloqueo antibot detectado: {bloqueo}"
+async def subir_cv_en_portal_trabajosdiarios(
+    page,
+    pdf_cv_path: str,
+    reporte: Dict[str, Any],
+    base_url: str = TRABAJOSDIARIOS_BASE,
+    oferta_id: str = "",
+) -> Dict[str, Any]:
+    """
+    Sube el CV PDF exportado de MongoDB al formulario `#archivo_cv` de TrabajosDiarios
+    (`/candidatos/confirmar/cv` o `/candidatos/cv/{oferta_id}`) esperando la confirmación AJAX o redirección.
+    """
+    if not pdf_cv_path or not os.path.isfile(pdf_cv_path):
+        return {"subido": False, "error": "No existe archivo PDF de CV para subir al portal."}
 
-    necesita_login = await page.locator("#email:visible").count() > 0 and await page.locator("#password:visible").count() > 0
-    if not necesita_login and "/candidatos/dashboard" in page.url:
-        return True, page.url
+    tamano = os.path.getsize(pdf_cv_path)
+    if tamano > 512 * 1024:
+        return {"subido": False, "error": f"El CV PDF ({tamano // 1024} KB) supera el límite de 500 KB del portal."}
 
-    print("🔐 Sesión no activa; ejecutando autenticación automática vía Prueba_registrar_usuario...")
+    if "/candidatos/confirmar/cv" not in page.url and "/candidatos/cv" not in page.url:
+        # Si estamos en /trabajo-postular-error/3/{id}, seguir el botón o ir directo a /candidatos/cv/{id}
+        btn_cv = page.locator("a[href*='/candidatos/cv']:visible").first
+        if await btn_cv.count() > 0:
+            await btn_cv.click()
+        else:
+            suf = f"/{oferta_id}" if oferta_id else ""
+            await page.goto(f"{base_url.rstrip('/')}/candidatos/cv{suf}", wait_until="domcontentloaded", timeout=25000)
+        await page.wait_for_timeout(1200)
+
+    input_cv = page.locator("#archivo_cv").first
+    if await input_cv.count() == 0:
+        return {"subido": False, "error": f"No se encontró #archivo_cv en {page.url}"}
+
+    await input_cv.set_input_files(pdf_cv_path)
+    url_inicial = page.url
+    resultado: Dict[str, Any] = {"subido": False, "url_final": page.url}
+
+    for _ in range(30):
+        await page.wait_for_timeout(500)
+        url_actual = page.url
+        if url_actual != url_inicial and "/candidatos/cv" not in url_actual and "/confirmar/cv" not in url_actual:
+            resultado = {"subido": True, "redirect": True, "url_final": url_actual}
+            break
+        ok_vis = await page.locator("#contenedorMensajeCvExito:not(.d-none)").count() > 0
+        if ok_vis:
+            resultado = {"subido": True, "redirect": False, "url_final": url_actual}
+            break
+        err_vis = await page.locator("#contenedorMensajeCv:not(.d-none)").count() > 0
+        if err_vis:
+            err_msg = await page.evaluate(
+                """() => {
+                    const t = document.getElementById('tituloMensajeCv')?.innerText || '';
+                    const d = document.getElementById('textoMensajeCv')?.innerText || '';
+                    return [t.trim(), d.trim()].filter(Boolean).join(': ');
+                }"""
+            )
+            resultado = {"subido": False, "error": err_msg or "Error al subir el CV al portal.", "url_final": url_actual}
+            break
+
+    await _capturar(page, "apply_03_cv_subido_portal.png", reporte)
+    if not resultado.get("subido") and not resultado.get("error"):
+        resultado = {
+            "subido": False,
+            "error": "Tiempo de espera agotado verificando la carga del CV en el portal.",
+            "url_final": page.url,
+        }
+    return resultado
+
+
+async def asegurar_sesion_trabajosdiarios(
+    context,
+    page,
+    headless: bool,
+    usuario_id: str = "default_user",
+    email: Optional[str] = None,
+    password: Optional[str] = None,
+    storage_state_path: Optional[str] = None,
+    usuario_doc: Optional[Dict[str, Any]] = None,
+    base_url: str = TRABAJOSDIARIOS_BASE,
+    reporte: Optional[Dict[str, Any]] = None,
+    pdf_cv_path: Optional[str] = None,
+) -> Tuple[bool, str]:
+    """
+    Comprueba el estado guardado o sesión activa para `correo_vacantes`; si no existe cuenta en la
+    plataforma, registra una con los datos del usuario y guarda el estado en MongoDB para futuras postulaciones.
+    """
+    uid = (usuario_id or "default_user").strip() or "default_user"
+    email_objetivo = (email or pru.DEFAULT_EMAIL).strip().lower()
+    default_state_path, _ = pru.obtener_paths_plataforma_usuario(uid, plataforma="trabajosdiarios")
+    state_path_final = storage_state_path or default_state_path
+
+    plat_guardada = ((usuario_doc or {}).get("plataformas_cuentas") or {}).get("trabajosdiarios") or {}
+    mismo_correo_guardado = (plat_guardada.get("correo_usado") or "").strip().lower() == email_objetivo
+
+    if os.path.isfile(state_path_final) and (uid == "default_user" or mismo_correo_guardado):
+        await page.goto(f"{base_url}/candidatos/dashboard", wait_until="domcontentloaded", timeout=25000)
+        await page.wait_for_timeout(1200)
+        bloqueo = await pru.detectar_bloqueo_antibot(page)
+        if bloqueo:
+            return False, f"Bloqueo antibot detectado: {bloqueo}"
+
+        necesita_login = (
+            await page.locator("#password:visible").count() > 0
+            or page.url.rstrip("/").endswith("/candidatos")
+        )
+        texto_dash = await page.evaluate("() => (document.body?.innerText || '').toLowerCase()")
+        pide_validar = pru.texto_requiere_validacion_correo(texto_dash)
+        en_conf_perfil = await pru._detectar_confirmar_perfil(page)
+        if not necesita_login and not pide_validar and not en_conf_perfil and "/candidatos" in page.url and "/registro" not in page.url:
+            if "/confirmar/cv" in page.url and pdf_cv_path and reporte is not None:
+                res_cv = await subir_cv_en_portal_trabajosdiarios(page, pdf_cv_path, reporte, base_url=base_url)
+                if res_cv.get("subido") and "/confirmar/cv" in page.url:
+                    await page.goto(f"{base_url}/candidatos/dashboard", wait_until="domcontentloaded", timeout=25000)
+                    await page.wait_for_timeout(1000)
+            estado_reuso = {
+                "usuario_id": uid,
+                "plataforma": "trabajosdiarios",
+                "correo_usado": email_objetivo,
+                "candidato": (usuario_doc or {}).get("nombre_usuario") or "",
+                "registrada": True,
+                "cuenta_existia": True,
+                "ya_registrado": True,
+                "cuenta_creada": False,
+                "reutilizo_estado_guardado": True,
+                "correo_validado": True,
+                "estado": "cuenta_existente_reutilizada",
+                "detalle": f"Se reutilizó la sesión guardada en TrabajosDiarios para {email_objetivo}.",
+                "url_final": page.url,
+                "storage_state": state_path_final,
+            }
+            if reporte is not None:
+                estado_reuso["candidato"] = reporte.get("candidato") or estado_reuso["candidato"]
+                reporte["estado_cuenta_plataforma"] = estado_reuso
+            await pru._guardar_storage_state(context, state_path_final)
+            pru._guardar_estado_plataforma_mongodb(
+                uid, "trabajosdiarios", estado_reuso, email_objetivo, base_url, state_path_final, nombre_portal="TrabajosDiarios"
+            )
+            return True, page.url
+
+    print(f"🔐 Verificando cuenta en la plataforma para {email_objetivo} vía Prueba_registrar_usuario...")
     res = await pru.registrar_o_autenticar_usuario(
-        email=pru.DEFAULT_EMAIL,
-        password=pru.DEFAULT_PASSWORD,
+        email=email_objetivo,
+        password=password,
         headless=headless,
-        storage_state_path=pru.STORAGE_STATE_PATH,
+        storage_state_path=state_path_final,
+        usuario_id=uid,
+        usuario_doc=usuario_doc,
+        base_url=base_url,
     )
-    if not res.get("correo_validado"):
-        return False, f"No se pudo autenticar: {res.get('estado')} - {res.get('detalle')}"
+    if reporte is not None:
+        reporte["estado_cuenta_plataforma"] = {
+            "usuario_id": uid,
+            "plataforma": "trabajosdiarios",
+            "correo_usado": res.get("email") or email_objetivo,
+            "candidato": res.get("candidato") or "",
+            "registrada": bool(res.get("ya_registrado") or res.get("cuenta_creada") or res.get("correo_validado")),
+            "cuenta_existia": bool(res.get("ya_registrado")),
+            "cuenta_creada": bool(res.get("cuenta_creada")),
+            "reutilizo_estado_guardado": bool(res.get("reutilizo_estado_guardado")),
+            "correo_validado": bool(res.get("correo_validado")),
+            "perfil_plataforma_completo": bool(res.get("perfil_plataforma_completo", True)),
+            "faltantes": res.get("faltantes") or [],
+            "estado": res.get("estado"),
+            "detalle": res.get("detalle") or "",
+            "url_final": res.get("url_final"),
+            "storage_state": state_path_final,
+        }
+
+    if res.get("estado") in ("perfil_plataforma_pendiente", "perfil_plataforma_error") or not res.get("correo_validado"):
+        return False, res.get("detalle") or f"No se pudo autenticar ({email_objetivo}): {res.get('estado')} - {res.get('detalle')}"
 
     # Recargar cookies nuevas en este contexto
-    with open(pru.STORAGE_STATE_PATH, "r", encoding="utf-8") as f:
+    with open(state_path_final, "r", encoding="utf-8") as f:
         state = json.load(f)
     if state.get("cookies"):
         await context.add_cookies(state["cookies"])
 
-    await page.goto(f"{TRABAJOSDIARIOS_BASE}/candidatos/dashboard", wait_until="domcontentloaded", timeout=25000)
+    if "/confirmar/cv" in str(res.get("url_final") or "") and pdf_cv_path and reporte is not None:
+        await page.goto(f"{base_url}/candidatos/confirmar/cv", wait_until="domcontentloaded", timeout=25000)
+        await page.wait_for_timeout(1000)
+        if "/confirmar/cv" in page.url:
+            await subir_cv_en_portal_trabajosdiarios(page, pdf_cv_path, reporte, base_url=base_url)
+
+    await page.goto(f"{base_url}/candidatos/dashboard", wait_until="domcontentloaded", timeout=25000)
     await page.wait_for_timeout(1200)
     return True, page.url
 
@@ -684,14 +848,39 @@ async def auditar_perfil_candidato_ia(
     }
 
 
+def detectar_plataforma_vacante(
+    url_vacante: Optional[str] = None,
+    ruta_json: Optional[str] = None,
+    plataforma: Optional[str] = None,
+) -> str:
+    """Identifica el slug canónico (`empleateya` o `trabajosdiarios`) a partir de plataforma, URL o catálogo."""
+    plat = (plataforma or "").strip().lower()
+    if plat in ("empleateya", "rdtrabaja", "mt.gob.do"):
+        return "empleateya"
+    if plat == "trabajosdiarios":
+        return "trabajosdiarios"
+    url_low = str(url_vacante or "").strip().lower()
+    if "empleateya.mt.gob.do" in url_low or "#/empleo/" in url_low or "mt.gob.do" in url_low:
+        return "empleateya"
+    if "trabajosdiarios.com" in url_low:
+        return "trabajosdiarios"
+    if ruta_json and "empleateya" in os.path.basename(ruta_json).lower():
+        return "empleateya"
+    return "trabajosdiarios"
+
+
 def _extraer_id_oferta_url(url: Optional[str]) -> str:
-    """Extrae el ID numérico de oferta desde una URL de TrabajosDiarios."""
+    """Extrae el ID numérico de oferta desde URLs de TrabajosDiarios o Empléate Ya."""
     if not url:
         return ""
-    m = re.search(r"/(?:trabajo|postular)(?:/postular)?/(\d+)", str(url))
+    s = str(url)
+    m_ey = re.search(r"[?&#]id=(\d+)", s)
+    if m_ey and ("empleateya" in s.lower() or "mt.gob.do" in s.lower() or "#/empleo" in s.lower()):
+        return m_ey.group(1)
+    m = re.search(r"/(?:trabajo|postular)(?:/postular)?/(\d+)", s)
     if m:
         return m.group(1)
-    m2 = re.search(r"/(\d+)(?:/|$|\?)", str(url))
+    m2 = re.search(r"/(\d+)(?:/|$|\?)", s)
     return m2.group(1) if m2 else ""
 
 
@@ -765,25 +954,24 @@ def cargar_vacantes_json(ruta_json: str = DEFAULT_VACANTES_JSON) -> List[Dict[st
     return _obtener_indice_vacantes_json(ruta_json)["vacantes"]
 
 
-def resolver_vacante_desde_json(
-    ruta_json: str = DEFAULT_VACANTES_JSON,
+def _resolver_en_catalogo_unico(
+    ruta_json: str,
     id_oferta: Optional[str] = None,
     url_vacante: Optional[str] = None,
     puesto: Optional[str] = None,
     empresa: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Busca en O(1) una vacante en `vacantes_trabajosdiarios.json` por ID, URL o puesto/empresa."""
     indice = _obtener_indice_vacantes_json(ruta_json)
     if not indice["vacantes"]:
         return None
 
-    objetivo_id = str(id_oferta or "").strip() or _extraer_id_oferta_url(url_vacante)
-    if objetivo_id and objetivo_id in indice["by_id"]:
-        return indice["by_id"][objetivo_id]
-
     url_norm = str(url_vacante or "").strip().rstrip("/")
     if url_norm and url_norm in indice["by_url"]:
         return indice["by_url"][url_norm]
+
+    objetivo_id = _extraer_id_oferta_url(url_vacante) or str(id_oferta or "").strip()
+    if objetivo_id and objetivo_id in indice["by_id"]:
+        return indice["by_id"][objetivo_id]
 
     puesto_norm = _normalizar_texto_clave(puesto)
     if puesto_norm and puesto_norm in indice["by_puesto"]:
@@ -792,6 +980,63 @@ def resolver_vacante_desde_json(
             ve = _normalizar_texto_clave(v.get("empresa"))
             if not emp_norm or emp_norm in ve or ve in emp_norm:
                 return v
+    return None
+
+
+def resolver_vacante_desde_json(
+    ruta_json: Optional[str] = None,
+    id_oferta: Optional[str] = None,
+    url_vacante: Optional[str] = None,
+    puesto: Optional[str] = None,
+    empresa: Optional[str] = None,
+    plataforma: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Busca en O(1) una vacante en los catálogos habilitados (`vacantes_trabajosdiarios.json`
+    y `vacantes_empleateya.json`) por URL, ID o puesto/empresa respetando el portal destino.
+    """
+    if ruta_json and os.path.realpath(ruta_json) != os.path.realpath(DEFAULT_VACANTES_JSON):
+        return _resolver_en_catalogo_unico(
+            ruta_json=ruta_json,
+            id_oferta=id_oferta,
+            url_vacante=url_vacante,
+            puesto=puesto,
+            empresa=empresa,
+        )
+
+    url_low = str(url_vacante or "").strip().lower()
+    if url_low.startswith(("http://", "https://")) and not (
+        "trabajosdiarios.com" in url_low
+        or "empleateya" in url_low
+        or "mt.gob.do" in url_low
+    ):
+        return None
+
+    plat_hint = detectar_plataforma_vacante(url_vacante=url_vacante, plataforma=plataforma)
+    tiene_hint_url = (
+        plat_hint == "empleateya"
+        or "trabajosdiarios.com" in url_low
+        or bool((plataforma or "").strip())
+    )
+    if tiene_hint_url:
+        rutas = (
+            [EMPLEATEYA_VACANTES_JSON]
+            if plat_hint == "empleateya"
+            else [DEFAULT_VACANTES_JSON]
+        )
+    else:
+        rutas = [DEFAULT_VACANTES_JSON, EMPLEATEYA_VACANTES_JSON]
+
+    for r in rutas:
+        match = _resolver_en_catalogo_unico(
+            ruta_json=r,
+            id_oferta=id_oferta,
+            url_vacante=url_vacante,
+            puesto=puesto,
+            empresa=empresa,
+        )
+        if match:
+            return match
     return None
 
 
@@ -1002,6 +1247,87 @@ async def buscar_y_elegir_vacante_ia(
     return vacantes, elegida, ""
 
 
+async def _verificar_confirmacion_envio(page, habia_campos: bool = True) -> Tuple[bool, bool, str]:
+    """Evalúa si el envío del formulario confirmó postulación, detectó ya postulada o falló."""
+    info = await page.evaluate(
+        """() => {
+            const alertas = Array.from(
+                document.querySelectorAll(".alert, .invalid-feedback, .text-danger, .error, [role='alert']")
+            ).map(el => (el.innerText || "").trim()).filter(Boolean);
+            const formsSubmit = document.querySelectorAll("form button[type='submit'], main form button[type='submit']").length;
+            const h1 = (document.querySelector("h1, h2")?.innerText || "").trim();
+            return {
+                url: location.href,
+                alertas,
+                formsSubmit,
+                h1,
+                texto: (document.body?.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 2200),
+            };
+        }"""
+    )
+    url_low = (info.get("url") or "").lower()
+    alertas_txt = " | ".join(info.get("alertas") or [])
+    texto_low = f"{alertas_txt} {info.get('texto') or ''}".lower()
+
+    if "/trabajo-postular-error" in url_low or any(
+        k in texto_low
+        for k in (
+            "sube tu cv para postularte",
+            "primero agrega tu currículum",
+            "primero agrega tu curriculum",
+            "acción necesaria:",
+            "accion necesaria:",
+            "no puedes postularte",
+        )
+    ):
+        err_msg = alertas_txt or info.get("h1") or f"El portal rechazó la postulación ({info.get('url')})."
+        return False, False, err_msg
+
+    if any(k in texto_low for k in ("ya te postulaste", "ya aplicaste", "ya te has postulado", "tu postulación ya fue enviada")):
+        return True, True, ""
+
+    if "/trabajo-postular-exito/" in url_low or "/candidatos/postulaciones" in url_low or any(
+        k in texto_low
+        for k in (
+            "postulación enviada",
+            "postulacion enviada",
+            "te has postulado",
+            "aplicaste exitosamente",
+            "gracias por postularte",
+            "postulación registrada",
+            "postulacion exitosa",
+        )
+    ):
+        return True, False, ""
+
+    if any(k in texto_low for k in ("error", "no se pudo", "campo obligatorio", "obligatorio", "inválid", "falló")):
+        return False, False, alertas_txt or "El portal reportó un error al enviar la postulación."
+
+    if habia_campos and int(info.get("formsSubmit") or 0) > 0 and alertas_txt:
+        return False, False, alertas_txt
+
+    if habia_campos and int(info.get("formsSubmit") or 0) == 0:
+        return True, False, ""
+
+    return False, False, alertas_txt or f"El portal no confirmó el envío de la postulación ({info.get('url')})."
+
+
+def _url_es_mismo_portal(vacante_url: str, href_btn: str) -> bool:
+    """Devuelve True si `href_btn` pertenece al mismo portal o es ruta relativa."""
+    href = (href_btn or "").strip()
+    if not href or href.startswith(("/", "#", "javascript:")):
+        return True
+    try:
+        from urllib.parse import urlparse
+        h_vac = (urlparse(vacante_url).hostname or "").lower()
+        h_btn = (urlparse(href).hostname or "").lower()
+        if not h_btn or not h_vac:
+            return True
+        return h_btn == h_vac or h_btn.endswith(f".{h_vac}") or "trabajosdiarios.com" in h_btn
+    except Exception:
+        return True
+
+
 async def procesar_postulacion_vacante(
     context,
     page,
@@ -1012,20 +1338,96 @@ async def procesar_postulacion_vacante(
     reporte: Dict[str, Any],
     url_postular_json: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Abre la vacante, detecta si pide campos extra, rellena con IA y prepara/envía la postulación."""
-    await page.goto(vacante_url, wait_until="domcontentloaded", timeout=25000)
+    """Abre la vacante, detecta imposibilidades o ya postulada, rellena con IA y prepara/envía la postulación."""
+    try:
+        resp = await page.goto(vacante_url, wait_until="domcontentloaded", timeout=25000)
+    except Exception as e:
+        return {
+            "vacante_url": vacante_url,
+            "titulo": "",
+            "estado": "imposible_postular",
+            "imposible": True,
+            "enviado": False,
+            "detalle": f"No se pudo cargar la URL de la vacante ({e}).",
+        }
+
     await page.wait_for_timeout(1200)
+    if resp is not None and resp.status >= 400:
+        return {
+            "vacante_url": page.url or vacante_url,
+            "titulo": "",
+            "estado": "imposible_postular",
+            "imposible": True,
+            "enviado": False,
+            "detalle": f"La oferta no está disponible (HTTP {resp.status}).",
+        }
+
     bloqueo = await pru.detectar_bloqueo_antibot(page)
     if bloqueo:
-        return {"estado": "bloqueado_antibot", "detalle": bloqueo}
+        return {"estado": "bloqueado_antibot", "imposible": True, "enviado": False, "detalle": bloqueo}
+
+    url_actual_low = (page.url or "").lower()
+    if (
+        "/ofertas-trabajo" in url_actual_low
+        and "/ofertas-trabajo" not in (vacante_url or "").lower()
+    ) or (
+        "/trabajo/" in (vacante_url or "").lower()
+        and "/trabajo/" not in url_actual_low
+        and "/postular" not in url_actual_low
+        and "/candidatos/" not in url_actual_low
+    ):
+        await _capturar(page, "apply_04_vacante_no_disponible.png", reporte)
+        return {
+            "vacante_url": vacante_url,
+            "url_redirigida": page.url,
+            "titulo": "",
+            "estado": "imposible_postular",
+            "imposible": True,
+            "enviado": False,
+            "detalle": f"La vacante ya cerró o fue eliminada en el portal (redirigió a {page.url}).",
+        }
 
     info_vac = await page.evaluate(
         """() => ({
             url: location.href,
             titulo: (document.querySelector("h1")?.innerText || document.title || "").trim(),
-            descripcion: (document.body?.innerText || "").slice(0, 1800)
+            descripcion: (document.body?.innerText || "").slice(0, 2200)
         })"""
     )
+    desc_low = (info_vac.get("descripcion") or "").lower()
+
+    if any(k in desc_low for k in ("ya te postulaste", "ya aplicaste", "ya te has postulado", "tu postulación ya fue enviada")):
+        await _capturar(page, "apply_04_vacante_ya_postulada.png", reporte)
+        return {
+            "vacante_url": info_vac["url"],
+            "titulo": info_vac["titulo"],
+            "modo": "ya_postulada_en_portal",
+            "ya_postulada": True,
+            "enviado": True,
+        }
+
+    if any(
+        k in desc_low
+        for k in (
+            "esta oferta ya no está disponible",
+            "la oferta ha expirado",
+            "oferta cerrada",
+            "vacante cerrada",
+            "ya expiró",
+            "ha finalizado el plazo",
+            "oferta no encontrada",
+            "oferta eliminada",
+        )
+    ):
+        await _capturar(page, "apply_04_vacante_no_disponible.png", reporte)
+        return {
+            "vacante_url": info_vac["url"],
+            "titulo": info_vac["titulo"],
+            "estado": "imposible_postular",
+            "imposible": True,
+            "enviado": False,
+            "detalle": "La oferta ya cerró, expiró o fue eliminada en el portal.",
+        }
 
     btn_sel = (
         "a[href*='/trabajo/postular/']:visible, "
@@ -1046,29 +1448,50 @@ async def procesar_postulacion_vacante(
 
     await _capturar(page, "apply_04_vacante_pre_envio.png", reporte)
 
-    # Revisar si la propia página ya contiene un formulario de postulación con campos extra
+    # Revisar si la propia página ya contiene un formulario de postulación con campos extra y botón de envío real
+    submit_inline_loc = page.locator(
+        "main form:not([action*='ofertas-trabajo']):not([action*='buscar']) button[type='submit']:visible, "
+        "form:not([action*='ofertas-trabajo']):not([action*='buscar']):not([action*='membresia']) button[type='submit']:visible"
+    ).first
     campos_inline = await extraer_campos_formulario_rich(page, "main, body", excluir_buscador=True)
-    if campos_inline:
+    if campos_inline and await submit_inline_loc.count() > 0:
         respuestas = generar_respuestas_ia_campos(campos_inline, cv, info_vac)
         rellenos = await rellenar_campos_playwright(page, campos_inline, respuestas, pdf_cv_path=pdf_cv_path)
         await _capturar(page, "apply_05_campos_extra_rellenos_pre_envio.png", reporte)
         enviado = False
+        ya_post = False
+        fallo = False
+        detalle_env = ""
         if enviar:
-            submit = page.locator("main form button[type='submit']:visible, form button[type='submit']:visible").first
-            if await submit.count() > 0:
-                await submit.click()
-                await page.wait_for_timeout(2500)
-                await _capturar(page, "apply_06_confirmacion_envio.png", reporte)
-                enviado = True
+            await submit_inline_loc.click()
+            await page.wait_for_timeout(2500)
+            await _capturar(page, "apply_06_confirmacion_envio.png", reporte)
+            enviado, ya_post, detalle_env = await _verificar_confirmacion_envio(page, habia_campos=True)
+            fallo = not enviado
         return {
             "vacante_url": page.url,
             "titulo": info_vac["titulo"],
             "modo": "formulario_en_pagina",
             "campos_extra_rellenos": rellenos,
             "enviado": enviado,
+            "ya_postulada": ya_post,
+            "fallo": fallo,
+            "detalle": detalle_env,
         }
 
     href_btn = (btn_info or {}).get("href") or url_postular_json or ""
+    if href_btn and not _url_es_mismo_portal(vacante_url, href_btn):
+        return {
+            "vacante_url": info_vac["url"],
+            "titulo": info_vac["titulo"],
+            "modo": "enlace_externo_no_compatible",
+            "estado": "imposible_postular",
+            "imposible": True,
+            "boton_detectado": btn_info,
+            "enviado": False,
+            "detalle": "La postulación redirige a un sitio externo no compatible con la automatización.",
+        }
+
     es_1click_get = bool(re.search(r"/(?:trabajo|candidatos)/postular/\d+", href_btn))
 
     # IMPORTANTE: En TrabajosDiarios, GET /trabajo/postular/{id} dispara la postulación directa en servidor
@@ -1081,18 +1504,75 @@ async def procesar_postulacion_vacante(
             "boton_detectado": btn_info or {"tag": "JSON", "text": "url_postular", "href": href_btn},
             "url_postular_json": url_postular_json or "",
             "enviado": False,
-            "motivo_pausa": "Detenido justo antes de pulsar el botón de envío real (usa --enviar para postular).",
+            "motivo_pausa": "Detenido justo antes de pulsar el botón de envío real (usa 'Confirmar envío real' para postular).",
         }
 
     if await btn_loc.count() > 0 or (enviar and url_postular_json):
-        if await btn_loc.count() > 0:
-            await btn_loc.click()
-        else:
-            await page.goto(url_postular_json, wait_until="domcontentloaded", timeout=25000)
-        await page.wait_for_timeout(2500)
-        bloqueo2 = await pru.detectar_bloqueo_antibot(page)
-        if bloqueo2:
-            return {"estado": "bloqueado_antibot", "detalle": bloqueo2}
+        oferta_id_act = _extraer_id_oferta_url(vacante_url) or _extraer_id_oferta_url(url_postular_json)
+        for intento_cv in range(2):
+            if await btn_loc.count() > 0:
+                await btn_loc.click()
+            elif url_postular_json:
+                await page.goto(url_postular_json, wait_until="domcontentloaded", timeout=25000)
+            await page.wait_for_timeout(2500)
+            bloqueo2 = await pru.detectar_bloqueo_antibot(page)
+            if bloqueo2:
+                return {"estado": "bloqueado_antibot", "imposible": True, "enviado": False, "detalle": bloqueo2}
+
+            if not _url_es_mismo_portal(vacante_url, page.url):
+                return {
+                    "vacante_url": info_vac["url"],
+                    "url_formulario": page.url,
+                    "titulo": info_vac["titulo"],
+                    "modo": "enlace_externo_no_compatible",
+                    "estado": "imposible_postular",
+                    "imposible": True,
+                    "enviado": False,
+                    "detalle": f"La postulación redirigió fuera del portal ({page.url}).",
+                }
+
+            # Si TrabajosDiarios pide subir CV (`/trabajo-postular-error/3/...` o `/candidatos/confirmar/cv`),
+            # subir automáticamente el PDF del CV y reintentar la postulación una vez.
+            necesita_cv_portal = (
+                "/trabajo-postular-error/3/" in page.url.lower()
+                or "/candidatos/confirmar/cv" in page.url.lower()
+                or (
+                    "/trabajo-postular-error/" in page.url.lower()
+                    and await page.locator("a[href*='/candidatos/cv']").count() > 0
+                )
+            )
+            if necesita_cv_portal and intento_cv == 0 and pdf_cv_path:
+                res_cv = await subir_cv_en_portal_trabajosdiarios(
+                    page, pdf_cv_path, reporte, oferta_id=oferta_id_act
+                )
+                if res_cv.get("subido"):
+                    if "/trabajo-postular-exito/" in page.url:
+                        break
+                    await page.goto(vacante_url, wait_until="domcontentloaded", timeout=25000)
+                    await page.wait_for_timeout(1200)
+                    txt_retry = (await page.evaluate("() => (document.body?.innerText || '').toLowerCase()")) or ""
+                    if any(k in txt_retry for k in ("ya te postulaste", "ya aplicaste", "ya te has postulado")):
+                        await _capturar(page, "apply_06_confirmacion_envio.png", reporte)
+                        return {
+                            "vacante_url": info_vac["url"],
+                            "titulo": info_vac["titulo"],
+                            "modo": "postulacion_directa_completada",
+                            "ya_postulada": True,
+                            "url_confirmacion": page.url,
+                            "enviado": True,
+                        }
+                    btn_loc = page.locator(btn_sel).first
+                    continue
+                return {
+                    "vacante_url": info_vac["url"],
+                    "url_confirmacion": page.url,
+                    "titulo": info_vac["titulo"],
+                    "modo": "cv_requerido_en_portal",
+                    "enviado": False,
+                    "fallo": True,
+                    "detalle": res_cv.get("error") or "No se pudo subir el CV PDF requerido por el portal.",
+                }
+            break
 
         if "/trabajo-postular-exito/" in page.url:
             await _capturar(page, "apply_06_confirmacion_envio.png", reporte)
@@ -1104,7 +1584,7 @@ async def procesar_postulacion_vacante(
                 "enviado": True,
             }
 
-        # Si el botón abrió un paso intermedio (preguntas extra, /candidatos/cv o formulario externo)
+        # Si el botón abrió un paso intermedio (preguntas extra, /candidatos/cv o formulario)
         campos_post_click = await extraer_campos_formulario_rich(page, "body", excluir_buscador=True)
         if campos_post_click:
             respuestas = generar_respuestas_ia_campos(campos_post_click, cv, info_vac)
@@ -1113,13 +1593,28 @@ async def procesar_postulacion_vacante(
             )
             await _capturar(page, "apply_05_campos_extra_rellenos_pre_envio.png", reporte)
             enviado = False
+            ya_post = False
+            fallo = False
+            detalle_env = ""
             if enviar:
                 submit = page.locator("form button[type='submit']:visible, button:has-text('Enviar'):visible").first
                 if await submit.count() > 0:
                     await submit.click()
                     await page.wait_for_timeout(2500)
                     await _capturar(page, "apply_06_confirmacion_envio.png", reporte)
-                    enviado = True
+                    enviado, ya_post, detalle_env = await _verificar_confirmacion_envio(page, habia_campos=True)
+                    fallo = not enviado
+                else:
+                    return {
+                        "vacante_url": info_vac["url"],
+                        "url_formulario": page.url,
+                        "titulo": info_vac["titulo"],
+                        "modo": "campos_extra_post_click",
+                        "estado": "imposible_postular",
+                        "imposible": True,
+                        "enviado": False,
+                        "detalle": "No se encontró botón de envío en el formulario de la vacante.",
+                    }
             return {
                 "vacante_url": info_vac["url"],
                 "url_formulario": page.url,
@@ -1127,14 +1622,34 @@ async def procesar_postulacion_vacante(
                 "modo": "campos_extra_post_click",
                 "campos_extra_rellenos": rellenos,
                 "enviado": enviado,
+                "ya_postulada": ya_post,
+                "fallo": fallo,
+                "detalle": detalle_env,
+            }
+
+        if enviar:
+            enviado_dir, ya_post_dir, det_dir = await _verificar_confirmacion_envio(page, habia_campos=False)
+            await _capturar(page, "apply_06_confirmacion_envio.png", reporte)
+            return {
+                "vacante_url": info_vac["url"],
+                "url_confirmacion": page.url,
+                "titulo": info_vac["titulo"],
+                "modo": "postulacion_directa_completada" if enviado_dir else "postulacion_sin_confirmacion",
+                "enviado": enviado_dir,
+                "ya_postulada": ya_post_dir,
+                "fallo": not enviado_dir,
+                "detalle": det_dir,
             }
 
     return {
         "vacante_url": page.url,
         "titulo": info_vac["titulo"],
         "modo": "sin_accion_adicional",
+        "estado": "imposible_postular",
+        "imposible": True,
         "boton_detectado": btn_info,
         "enviado": False,
+        "detalle": "La vacante no dispone de botón ni formulario compatible para postular automáticamente.",
     }
 
 
@@ -1226,6 +1741,97 @@ input[type='text'], input[type='number'], select, textarea {{ width: 100%; paddi
         await test_page.close()
 
 
+def _persistir_resultado_postulacion_bd(
+    uid: str,
+    elegida: Dict[str, Any],
+    res_post: Dict[str, Any],
+    reporte: Dict[str, Any],
+    email_objetivo: str,
+    nombre_portal: str = "TrabajosDiarios",
+    id_oferta_fallback: Optional[str] = None,
+    url_fallback: str = "",
+    puesto_fallback: str = "",
+    empresa_fallback: str = "",
+    enviar: bool = False,
+) -> None:
+    """Persiste en `Postulaciones_App` el resultado final de cualquier portal soportado."""
+    if uid == "default_user":
+        if res_post.get("imposible") or res_post.get("estado") in ("imposible_postular", "bloqueado_antibot"):
+            reporte["estado"] = "imposible_postular"
+            reporte["detalle"] = res_post.get("detalle") or ""
+        elif res_post.get("fallo"):
+            reporte["estado"] = "fallo_postulacion"
+            reporte["detalle"] = res_post.get("detalle") or ""
+        else:
+            reporte["estado"] = "completado"
+        return
+
+    try:
+        from postulaciones_db import (
+            db_registrar_vacante_postulada_exito,
+            db_registrar_fallo_o_imposible_vacante,
+        )
+        vid_elegida = elegida.get("id") or id_oferta_fallback
+        url_elegida = elegida.get("url_oferta") or elegida.get("href") or url_fallback or ""
+        url_post_elegida = elegida.get("url_postular") or ""
+        puesto_el = elegida.get("puesto") or res_post.get("titulo") or puesto_fallback or ""
+        emp_el = elegida.get("empresa") or empresa_fallback or ""
+
+        if res_post.get("enviado") or res_post.get("ya_postulada"):
+            reporte["estado_vacante_bd"] = db_registrar_vacante_postulada_exito(
+                usuario_id=uid,
+                id_oferta=vid_elegida,
+                url_oferta=url_elegida,
+                url_postular=url_post_elegida,
+                puesto=puesto_el,
+                empresa=emp_el,
+                nombre_portal=nombre_portal,
+                correo_usado=email_objetivo,
+                modo=res_post.get("modo") or "",
+                url_confirmacion=res_post.get("url_confirmacion") or "",
+            )
+            reporte["estado"] = "completado"
+        elif res_post.get("imposible") or res_post.get("estado") in ("imposible_postular", "bloqueado_antibot"):
+            err_imp = res_post.get("detalle") or "Vacante imposible de postularse automáticamente."
+            reporte["estado_vacante_bd"] = db_registrar_fallo_o_imposible_vacante(
+                usuario_id=uid,
+                id_oferta=vid_elegida,
+                url_oferta=url_elegida,
+                url_postular=url_post_elegida,
+                puesto=puesto_el,
+                empresa=emp_el,
+                nombre_portal=nombre_portal,
+                imposible=True,
+                error=err_imp,
+                correo_usado=email_objetivo,
+            )
+            reporte["estado"] = "imposible_postular"
+            reporte["detalle"] = err_imp
+        elif res_post.get("fallo") or (enviar and not res_post.get("enviado")):
+            err_fallo = res_post.get("detalle") or "No se pudo confirmar la postulación."
+            reporte["estado_vacante_bd"] = db_registrar_fallo_o_imposible_vacante(
+                usuario_id=uid,
+                id_oferta=vid_elegida,
+                url_oferta=url_elegida,
+                url_postular=url_post_elegida,
+                puesto=puesto_el,
+                empresa=emp_el,
+                nombre_portal=nombre_portal,
+                imposible=False,
+                error=err_fallo,
+                correo_usado=email_objetivo,
+            )
+            reporte["estado"] = "fallo_postulacion"
+            reporte["detalle"] = (
+                (reporte.get("estado_vacante_bd") or {}).get("mensaje") or err_fallo
+            )
+        else:
+            reporte["estado"] = "completado"
+    except Exception as err_bd:
+        print(f"⚠ Error persistiendo estado de vacante en Postulaciones_App: {err_bd}")
+        reporte["estado"] = "completado" if not res_post.get("imposible") else "imposible_postular"
+
+
 async def ejecutar_aplicacion_vacantes(
     headless: bool = False,
     busqueda: Optional[str] = None,
@@ -1234,21 +1840,84 @@ async def ejecutar_aplicacion_vacantes(
     actualizar_perfil: bool = False,
     test_campos_extra: bool = False,
     excluir_ids: Optional[List[str]] = None,
-    json_vacantes: Optional[str] = DEFAULT_VACANTES_JSON,
+    json_vacantes: Optional[str] = None,
     id_oferta: Optional[str] = None,
     puesto: Optional[str] = None,
     empresa: Optional[str] = None,
     usar_json: bool = True,
     rapido: bool = False,
+    usuario_id: str = "default_user",
+    correo_vacantes: Optional[str] = None,
+    base_url: str = TRABAJOSDIARIOS_BASE,
+    plataforma: str = "auto",
+    cv_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     from playwright.async_api import async_playwright
 
-    cv = pru.cargar_perfil_cv(pru.DEFAULT_EMAIL)
+    uid = (usuario_id or "default_user").strip() or "default_user"
+    usuario_doc: Optional[Dict[str, Any]] = None
+    if uid != "default_user":
+        qdrant_dir = os.path.join(BASE_DIR, "backend", "Scrap", "Insertar_datos_Qdrant")
+        if os.path.isdir(qdrant_dir) and qdrant_dir not in sys.path:
+            sys.path.insert(0, qdrant_dir)
+        try:
+            from usuarios_db import db_obtener_usuario_por_id
+            usuario_doc = db_obtener_usuario_por_id(uid, incluir_credenciales_plataforma=True)
+        except Exception:
+            usuario_doc = None
+
+    email_objetivo = (
+        (correo_vacantes or "").strip()
+        or ((usuario_doc or {}).get("correo_vacantes") or "").strip()
+        or pru.DEFAULT_EMAIL
+    ).lower()
+
+    solicitada_explicita = bool(id_oferta or url_vacante or puesto)
+    plat_resuelta = detectar_plataforma_vacante(
+        url_vacante=url_vacante,
+        ruta_json=json_vacantes,
+        plataforma=None if plataforma in (None, "", "auto") else plataforma,
+    )
+    if plat_resuelta == "trabajosdiarios" and solicitada_explicita and not (url_vacante or "").strip() and not (plataforma in ("trabajosdiarios",)):
+        # Comprobar si la vacante solicitada por ID/puesto pertenece a Empléate Ya cuando no llegó URL
+        m_ey_probe = resolver_vacante_desde_json(
+            ruta_json=EMPLEATEYA_VACANTES_JSON,
+            id_oferta=id_oferta,
+            url_vacante=url_vacante,
+            puesto=puesto,
+            empresa=empresa,
+        )
+        m_td_probe = resolver_vacante_desde_json(
+            ruta_json=DEFAULT_VACANTES_JSON,
+            id_oferta=id_oferta,
+            url_vacante=url_vacante,
+            puesto=puesto,
+            empresa=empresa,
+        )
+        if m_ey_probe and not m_td_probe:
+            plat_resuelta = "empleateya"
+
+    nombre_portal = "Empléate Ya" if plat_resuelta == "empleateya" else "TrabajosDiarios"
+    storage_state_path, _ = pru.obtener_paths_plataforma_usuario(uid, plataforma=plat_resuelta)
+    cv = pru.cargar_perfil_cv(
+        email_objetivo,
+        usuario_id=uid,
+        usuario_doc=usuario_doc,
+        puesto_objetivo=puesto or busqueda,
+        cv_id=cv_id,
+    )
+
     reporte: Dict[str, Any] = {
+        "usuario_id": uid,
+        "plataforma": plat_resuelta,
+        "nombre_portal": nombre_portal,
         "candidato": cv.get("nombre_completo"),
         "email": cv.get("email"),
+        "correo_vacantes": email_objetivo,
         "modo_envio_real": enviar,
         "modo_rapido": rapido,
+        "estado_cuenta_plataforma": {},
+        "estado_vacante_bd": None,
         "capturas": [],
         "perfil_auditoria": {},
         "vacantes_encontradas": 0,
@@ -1257,14 +1926,186 @@ async def ejecutar_aplicacion_vacantes(
         "prueba_formulario_preguntas_extra": None,
     }
 
-    pdf_cv_path = os.path.join(SCREENSHOTS_DIR, "cv_app_principal.pdf")
+    if uid != "default_user" and solicitada_explicita:
+        try:
+            from postulaciones_db import db_consultar_estado_vacante_usuario
+            estado_pre = db_consultar_estado_vacante_usuario(
+                usuario_id=uid,
+                id_oferta=id_oferta,
+                url_oferta=url_vacante or "",
+                puesto=puesto or "",
+                empresa=empresa or "",
+                nombre_portal=nombre_portal,
+            )
+            reporte["estado_vacante_bd"] = estado_pre
+            if estado_pre.get("bloqueada"):
+                reporte["estado"] = "bloqueada"
+                reporte["bloqueada"] = True
+                reporte["detalle"] = estado_pre.get("mensaje") or "La vacante se encuentra bloqueada para este usuario."
+                return reporte
+        except Exception:
+            pass
+
+    if plat_resuelta == "empleateya":
+        from empleateya_automation import aplicar_vacante_empleateya
+
+        ruta_ey = json_vacantes or EMPLEATEYA_VACANTES_JSON
+        elegida_ey = None
+        if solicitada_explicita:
+            m_ey = resolver_vacante_desde_json(
+                ruta_json=ruta_ey,
+                id_oferta=id_oferta,
+                url_vacante=url_vacante,
+                puesto=puesto,
+                empresa=empresa,
+                plataforma="empleateya",
+            )
+            if m_ey:
+                desc_ey = m_ey.get("descripcion") or m_ey.get("resumen_corto") or ""
+                if desc_ey:
+                    cv = pru.cargar_perfil_cv(
+                        email_objetivo,
+                        usuario_id=uid,
+                        usuario_doc=usuario_doc,
+                        puesto_objetivo=m_ey.get("puesto") or puesto or busqueda,
+                        descripcion_objetivo=desc_ey,
+                        cv_id=cv_id,
+                    )
+                elegida_ey = {
+                    "id": str(m_ey.get("id_oferta") or _extraer_id_oferta_url(m_ey.get("url_oferta")) or id_oferta or ""),
+                    "puesto": m_ey.get("puesto") or puesto or "",
+                    "empresa": m_ey.get("empresa") or empresa or "",
+                    "href": m_ey.get("url_oferta") or url_vacante or EMPLEATEYA_BASE,
+                    "url_oferta": m_ey.get("url_oferta") or url_vacante or "",
+                    "url_postular": "",
+                    "origen": "vacantes_empleateya.json",
+                }
+                reporte["vacantes_encontradas"] = 1
+        elif os.path.exists(ruta_ey):
+            vacantes_ey = cargar_vacantes_json(ruta_ey)
+            if vacantes_ey:
+                excl_ey = set(str(x) for x in (excluir_ids or []) if str(x).strip())
+                total_ey, elegida_ey = elegir_vacante_desde_json_ia(
+                    vacantes_ey, cv, busqueda=busqueda, ids_excluidos=excl_ey
+                )
+                reporte["vacantes_encontradas"] = total_ey
+
+        if not elegida_ey and solicitada_explicita:
+            elegida_ey = {
+                "id": str(id_oferta or _extraer_id_oferta_url(url_vacante) or ""),
+                "puesto": puesto or "",
+                "empresa": empresa or "",
+                "href": url_vacante or EMPLEATEYA_BASE,
+                "url_oferta": url_vacante or "",
+                "url_postular": "",
+                "origen": "solicitud_directa",
+            }
+        elif not elegida_ey:
+            elegida_ey = {
+                "id": "",
+                "puesto": "",
+                "empresa": "",
+                "href": EMPLEATEYA_BASE,
+                "url_oferta": "",
+                "url_postular": "",
+                "origen": "ia_elegibles_empleateya",
+            }
+
+        reporte["vacante_elegida"] = elegida_ey
+        res_ey = await aplicar_vacante_empleateya(
+            usuario_id=uid,
+            email=email_objetivo,
+            id_oferta=elegida_ey.get("id") or None if solicitada_explicita else None,
+            url_vacante=elegida_ey.get("url_oferta") or url_vacante if solicitada_explicita else None,
+            puesto_objetivo=elegida_ey.get("puesto") or puesto if solicitada_explicita else None,
+            empresa_objetivo=elegida_ey.get("empresa") or empresa,
+            enviar=enviar,
+            headless=headless,
+            usar_ia_eligibles=not solicitada_explicita,
+            busqueda=busqueda,
+            excluir_ids=excluir_ids,
+            perfil_cv=cv,
+        )
+        sel_ia = res_ey.get("vacante_seleccionada_ia")
+        if isinstance(sel_ia, dict) and sel_ia.get("id"):
+            elegida_ey = {
+                "id": str(sel_ia["id"]),
+                "puesto": sel_ia.get("titulo") or "",
+                "empresa": empresa or "Empléate Ya",
+                "href": sel_ia.get("url_oferta") or EMPLEATEYA_BASE,
+                "url_oferta": sel_ia.get("url_oferta") or "",
+                "url_postular": "",
+                "afinidad_pct": sel_ia.get("afinidad_pct"),
+                "motivo_ia": sel_ia.get("motivo_ia"),
+                "modelo_ia": sel_ia.get("modelo_ia"),
+                "origen": "ollama_elegibles_empleateya",
+            }
+            reporte["vacante_elegida"] = elegida_ey
+            reporte["vacantes_encontradas"] = max(
+                reporte.get("vacantes_encontradas") or 0,
+                int(sel_ia.get("total_elegibles") or 1),
+            )
+        reporte["estado_cuenta_plataforma"] = res_ey.get("estado_cuenta_plataforma") or {}
+        reporte["cv_usado"] = res_ey.get("cv_usado") or reporte["estado_cuenta_plataforma"].get("cv_usado")
+        reporte["capturas"].extend(res_ey.get("capturas") or [])
+        if res_ey.get("estado") == "perfil_plataforma_pendiente":
+            reporte["estado"] = "perfil_plataforma_pendiente"
+            reporte["faltantes"] = res_ey.get("faltantes") or ["tipo_documento", "numero_documento", "nacionalidad"]
+            reporte["detalle"] = res_ey.get("error") or res_ey.get("estado_cuenta_plataforma", {}).get("detalle") or ""
+            return reporte
+        if res_ey.get("no_cumple_requisitos") or res_ey.get("estado") == "no_cumple_requisitos":
+            reporte["estado"] = "no_cumple_requisitos"
+            reporte["no_cumple_requisitos"] = True
+            reporte["requisitos_faltantes"] = res_ey.get("requisitos_faltantes") or []
+            reporte["detalle"] = res_ey.get("error") or ""
+            return reporte
+        if res_ey.get("estado") == "cuenta_existente_requiere_clave":
+            reporte["estado"] = "cuenta_existente_requiere_clave"
+            reporte["detalle"] = res_ey.get("error") or res_ey.get("estado_cuenta_plataforma", {}).get("detalle") or ""
+            return reporte
+
+        res_post_ey = res_ey.get("resultado_postulacion") or {}
+        if not res_post_ey and not res_ey.get("ok"):
+            res_post_ey = {
+                "enviado": False,
+                "ya_postulada": False,
+                "fallo": True,
+                "detalle": res_ey.get("error") or "No se pudo completar el flujo en Empléate Ya.",
+            }
+        elif not res_ey.get("ok"):
+            res_post_ey.setdefault("fallo", True)
+            res_post_ey.setdefault("detalle", res_ey.get("error") or res_post_ey.get("motivo_pausa") or "")
+        reporte["resultado_postulacion"] = res_post_ey
+        _persistir_resultado_postulacion_bd(
+            uid=uid,
+            elegida=elegida_ey,
+            res_post=res_post_ey,
+            reporte=reporte,
+            email_objetivo=email_objetivo,
+            nombre_portal="Empléate Ya",
+            id_oferta_fallback=id_oferta,
+            url_fallback=url_vacante or "",
+            puesto_fallback=puesto or "",
+            empresa_fallback=empresa or "",
+            enviar=enviar,
+        )
+        return reporte
+
+    pdf_filename = "cv_app_principal.pdf" if uid == "default_user" else f"cv_app_{pru._slug_seguro(uid)}.pdf"
+    pdf_cv_path = os.path.join(SCREENSHOTS_DIR, pdf_filename)
     ruta_json = json_vacantes or DEFAULT_VACANTES_JSON
+
+    plat_guardada = ((usuario_doc or {}).get("plataformas_cuentas") or {}).get("trabajosdiarios") or {}
+    cargar_storage_inicial = os.path.exists(storage_state_path) and (
+        uid == "default_user"
+        or (plat_guardada.get("correo_usado") or "").strip().lower() == email_objetivo
+    )
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=headless)
         ctx_kwargs: Dict[str, Any] = {"viewport": {"width": 1280, "height": 900}}
-        if os.path.exists(pru.STORAGE_STATE_PATH):
-            ctx_kwargs["storage_state"] = pru.STORAGE_STATE_PATH
+        if cargar_storage_inicial:
+            ctx_kwargs["storage_state"] = storage_state_path
         context = await browser.new_context(**ctx_kwargs)
         page = await context.new_page()
 
@@ -1279,14 +2120,48 @@ async def ejecutar_aplicacion_vacantes(
                     "ruta_pdf": pdf_cv_path,
                 }
             else:
-                info_cv_pdf = await exportar_cv_principal_app_pdf(context, cv, pdf_cv_path, reporte)
+                info_cv_pdf = await exportar_cv_principal_app_pdf(
+                    context, cv, pdf_cv_path, reporte, usuario_id=uid
+                )
                 reporte["cv_principal_mongo"] = info_cv_pdf
             reporte["pdf_cv_generado"] = pdf_cv_path
 
-            ok, detail = await asegurar_sesion_trabajosdiarios(context, page, headless=headless)
+            ok, detail = await asegurar_sesion_trabajosdiarios(
+                context,
+                page,
+                headless=headless,
+                usuario_id=uid,
+                email=email_objetivo,
+                storage_state_path=storage_state_path,
+                usuario_doc=usuario_doc,
+                base_url=base_url,
+                reporte=reporte,
+                pdf_cv_path=pdf_cv_path,
+            )
             if not ok:
+                estado_auth = (reporte.get("estado_cuenta_plataforma") or {}).get("estado") or ""
+                if estado_auth == "perfil_plataforma_pendiente":
+                    reporte["estado"] = "perfil_plataforma_pendiente"
+                    reporte["faltantes"] = (reporte.get("estado_cuenta_plataforma") or {}).get("faltantes") or ["genero", "fecha_nacimiento"]
+                    reporte["detalle"] = detail
+                    return reporte
                 reporte["estado"] = "error_autenticacion"
                 reporte["detalle"] = detail
+                if uid != "default_user" and solicitada_explicita:
+                    try:
+                        from postulaciones_db import db_registrar_fallo_o_imposible_vacante
+                        reporte["estado_vacante_bd"] = db_registrar_fallo_o_imposible_vacante(
+                            usuario_id=uid,
+                            id_oferta=id_oferta,
+                            url_oferta=url_vacante or "",
+                            puesto=puesto or "",
+                            empresa=empresa or "",
+                            imposible=False,
+                            error=detail,
+                            correo_usado=email_objetivo,
+                        )
+                    except Exception:
+                        pass
                 return reporte
 
             # Cerrar modal de bienvenida del dashboard si aparece
@@ -1325,6 +2200,21 @@ async def ejecutar_aplicacion_vacantes(
                         "Por el momento la postulación automática solo está disponible para vacantes "
                         "incluidas en backend/Scrap/vacantes_trabajosdiarios.json."
                     )
+                    if uid != "default_user":
+                        try:
+                            from postulaciones_db import db_registrar_fallo_o_imposible_vacante
+                            reporte["estado_vacante_bd"] = db_registrar_fallo_o_imposible_vacante(
+                                usuario_id=uid,
+                                id_oferta=id_oferta,
+                                url_oferta=url_vacante or "",
+                                puesto=puesto or "",
+                                empresa=empresa or "",
+                                imposible=True,
+                                error=reporte["detalle"],
+                                correo_usado=email_objetivo,
+                            )
+                        except Exception:
+                            pass
                     return reporte
 
                 vid = str(match_json.get("id_oferta") or _extraer_id_oferta_url(match_json.get("url_oferta")))
@@ -1343,6 +2233,18 @@ async def ejecutar_aplicacion_vacantes(
             else:
                 ya_postuladas = await obtener_vacantes_ya_postuladas(page)
                 ya_postuladas.update(str(x) for x in (excluir_ids or []) if str(x).strip())
+                if uid != "default_user":
+                    try:
+                        from postulaciones_db import db_listar_estado_vacantes_usuario
+                        mapa_usr = db_listar_estado_vacantes_usuario(uid)
+                        for p_reg in mapa_usr.get("postuladas") or []:
+                            if p_reg.get("id_oferta"):
+                                ya_postuladas.add(str(p_reg["id_oferta"]))
+                        for b_reg in mapa_usr.get("bloqueadas") or []:
+                            if b_reg.get("bloqueada") and b_reg.get("id_oferta"):
+                                ya_postuladas.add(str(b_reg["id_oferta"]))
+                    except Exception:
+                        pass
                 reporte["vacantes_excluidas_ya_postuladas"] = sorted(ya_postuladas)
 
                 vacantes_json = cargar_vacantes_json(ruta_json)
@@ -1388,8 +2290,21 @@ async def ejecutar_aplicacion_vacantes(
                     reporte=reporte,
                 )
 
-            await pru._guardar_storage_state(context, pru.STORAGE_STATE_PATH)
-            reporte["estado"] = "completado"
+            await pru._guardar_storage_state(context, storage_state_path)
+            res_post = reporte.get("resultado_postulacion") or {}
+            _persistir_resultado_postulacion_bd(
+                uid=uid,
+                elegida=elegida,
+                res_post=res_post,
+                reporte=reporte,
+                email_objetivo=email_objetivo,
+                nombre_portal="TrabajosDiarios",
+                id_oferta_fallback=id_oferta,
+                url_fallback=url_vacante or "",
+                puesto_fallback=puesto or "",
+                empresa_fallback=empresa or "",
+                enviar=enviar,
+            )
             return reporte
         finally:
             await browser.close()
@@ -1397,15 +2312,19 @@ async def ejecutar_aplicacion_vacantes(
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Postulación automática a vacantes en TrabajosDiarios con rellenado IA desde el CV."
+        description="Postulación automática a vacantes en TrabajosDiarios y Empléate Ya con rellenado IA desde el CV."
     )
     parser.add_argument("--headless", action="store_true", help="Ejecutar navegador sin ventana visible.")
+    parser.add_argument("--usuario-id", default="default_user", help="ID del usuario autenticado en MongoDB.")
+    parser.add_argument("--correo-vacantes", default=None, help="Correo dedicado para vacantes provisto por el usuario.")
+    parser.add_argument("--cv-id", default=None, help="ID del currículum específico a usar (o 'automatico').")
+    parser.add_argument("--plataforma", default="auto", choices=["auto", "trabajosdiarios", "empleateya"], help="Portal objetivo.")
     parser.add_argument("--busqueda", help="Palabra clave para buscar/filtrar vacantes.")
     parser.add_argument("--url-vacante", help="URL directa de una vacante específica.")
-    parser.add_argument("--id-oferta", help="ID de oferta en backend/Scrap/vacantes_trabajosdiarios.json.")
+    parser.add_argument("--id-oferta", help="ID de oferta en backend/Scrap/vacantes_trabajosdiarios.json o vacantes_empleateya.json.")
     parser.add_argument("--puesto", help="Nombre del puesto para resolver en el JSON si no se indica ID/URL.")
     parser.add_argument("--empresa", help="Nombre de la empresa para desambiguar en el JSON.")
-    parser.add_argument("--json-vacantes", default=DEFAULT_VACANTES_JSON, help="Ruta al JSON de vacantes.")
+    parser.add_argument("--json-vacantes", default=None, help="Ruta al JSON de vacantes.")
     parser.add_argument("--solo-web", action="store_true", help="Buscar en vivo en /ofertas-trabajo en lugar de usar el JSON.")
     parser.add_argument("--rapido", action="store_true", help="Saltar pasos de auditoría previa e ir directo a la vacante.")
     parser.add_argument("--enviar", action="store_true", help="Confirmar el envío real de la postulación.")
@@ -1438,6 +2357,10 @@ def main():
             empresa=args.empresa,
             usar_json=not args.solo_web,
             rapido=args.rapido,
+            usuario_id=args.usuario_id,
+            correo_vacantes=args.correo_vacantes,
+            plataforma=args.plataforma,
+            cv_id=args.cv_id,
         )
     )
     print("\n=== RESULTADO APLICACIÓN VACANTES ===")

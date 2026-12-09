@@ -52,6 +52,29 @@ export default function Header({ currentPath = "/", onNavigate = null }) {
   }, [estaAutenticado, activeSection]);
 
   useEffect(() => {
+    if (estaAutenticado && typeof window !== "undefined") {
+      try {
+        const pending = window.sessionStorage.getItem("autoempleo_open_section");
+        if (pending) {
+          window.sessionStorage.removeItem("autoempleo_open_section");
+          setActiveSection(pending);
+        }
+      } catch {}
+    }
+    const onOpenSection = (e) => {
+      const sec = e?.detail?.section;
+      if (sec && estaAutenticado) {
+        try {
+          window.sessionStorage.removeItem("autoempleo_open_section");
+        } catch {}
+        setActiveSection(sec);
+      }
+    };
+    window.addEventListener("autoempleo:open-section", onOpenSection);
+    return () => window.removeEventListener("autoempleo:open-section", onOpenSection);
+  }, [estaAutenticado]);
+
+  useEffect(() => {
     const handleClickOutside = (e) => {
       const headerEl = document.getElementById("Header");
       if (headerEl && !headerEl.contains(e.target)) {
@@ -270,7 +293,10 @@ export default function Header({ currentPath = "/", onNavigate = null }) {
           <CV_enviados_Screen />
         )}
         {estaAutenticado && activeSection === "curriculum" && (
-          <Curriculum_Screen />
+          <Curriculum_Screen
+            onNavigate={onNavigate}
+            onCloseSection={() => setActiveSection(null)}
+          />
         )}
       </div>
     </div>

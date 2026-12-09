@@ -22,7 +22,8 @@
    ============================================================ */
 .Vacantes-Top {
     width: 100%;
-    height: 22rem;
+    min-height: 22rem;
+    height: auto;
     flex-shrink: 0;
     display: flex;
     flex-direction: row;
@@ -34,7 +35,7 @@
 #Mapa-Container {
     width: 37%;
     min-width: 205px;
-    min-height: 270px;
+    min-height: 22rem;
     height: auto;
     margin: 0;
     display: flex;
@@ -59,7 +60,8 @@
 
 .Vacantes-Info-Container {
     flex: 1;
-    height: 400px;
+    min-height: 22rem;
+    height: auto;
     margin: 0;
     display: flex;
     flex-direction: column;
@@ -72,7 +74,8 @@
 /* Encabezado: Título a la izquierda, Tag de Modalidad a la derecha */
 .Vacantes-Header {
     width: 100%;
-    height: 100px;
+    min-height: 84px;
+    height: auto;
     display: flex;
     justify-content: center;
     align-items: center;

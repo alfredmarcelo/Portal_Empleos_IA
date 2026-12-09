@@ -47,3 +47,7 @@ credentials.json
 token.json
 .env
 .env.*
+
+# Capturas y PDFs temporales generados por automatizaciones Playwright
+screenshots_pruebas/*.png
+screenshots_pruebas/*.pdf

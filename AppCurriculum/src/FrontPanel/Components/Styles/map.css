@@ -38,11 +38,31 @@
     background-color: rgba(255, 255, 255, 0.15);
     transform: translateY(-1px);
     border-color: rgba(255, 255, 255, 0.3);
+    z-index: 15;
 }
 
 .Map-Item.selected {
-    background-color: rgba(255, 255, 255, 0.25);
+    background-color: var(--bg-primary);
     border-color: rgba(255, 255, 255, 0.5);
+}
+
+.Map-Item.applied {
+    background-color: rgba(16, 185, 129, 0.09);
+    border-color: rgba(16, 185, 129, 0.34);
+}
+
+.Map-Item.applied:hover {
+    background-color: rgba(16, 185, 129, 0.15);
+    border-color: rgba(16, 185, 129, 0.52);
+}
+
+.Map-Item.applied.selected {
+    background-color: rgba(16, 185, 129, 0.18);
+    border-color: rgba(16, 185, 129, 0.65);
+}
+
+.Map-Item.automating {
+    border-color: var(--accent-color);
 }
 
 .Map-Item-Header {
@@ -51,6 +71,30 @@
     align-items: flex-start;
     gap: 10px;
     width: 100%;
+}
+
+.Map-Item-Header-Badges {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.Map-Item-Applied-Tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    color: #10b981;
+    background-color: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    padding: 2px 7px;
+    border-radius: 12px;
+    white-space: nowrap;
 }
 
 .Map-Item-Title {
@@ -123,6 +167,17 @@
     font-style: normal;
 }
 
+/* Contenedor para agrupar los botones flotantes conservando su estilo original */
+.Map-Item-Buttons {
+    position: absolute;
+    bottom: 12px;
+    right: 12px;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+}
+
 /* Botón Circular */
 .Map-Item-Button {
     position: absolute;
@@ -140,15 +195,74 @@
     transition: transform 0.2s ease;
 }
 
+.Map-Item-Buttons > .Map-Item-Button {
+    position: relative;
+    bottom: auto;
+    right: auto;
+}
+
 .Map-Item:hover .Map-Item-Button {
     transform: scale(1.1);
+}
+
+.Map-Item-Button.is-unavailable {
+    background-color: #6c757d;
+    color: #e9ecef;
+    opacity: 0.65;
+}
+
+.Map-Item-Button.is-automating {
+    background-color: var(--accent-color);
+    color: #ffffff;
+}
+
+.map-item-spin {
+    animation: girar-ruedita 0.85s linear infinite;
+    flex-shrink: 0;
+}
+
+@keyframes girar-ruedita {
+    from {
+        transform: rotate(0deg);
+    }
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+.Map-Item-Tooltip {
+    position: absolute;
+    bottom: calc(100% + 7px);
+    right: 0;
+    background-color: var(--bg-primary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    padding: 4px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.25;
+    white-space: nowrap;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(3px);
+    transition: opacity 0.16s ease, transform 0.16s ease, visibility 0.16s ease;
+    pointer-events: none;
+    z-index: 30;
+}
+
+.Map-Item-Button:hover .Map-Item-Tooltip {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0);
 }
 
 /* Botón Circular */
 .Map-Item-Button2 {
     position: absolute;
     bottom: 12px;
-    left: 265px;
+    left: 280px;
     width: 28px;
     height: 28px;
     background-color: var(--text-primary);

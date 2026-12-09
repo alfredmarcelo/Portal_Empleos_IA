@@ -5,7 +5,8 @@ import { MdArrowBackIosNew } from "react-icons/md";
 import Map from "./Components/Map.jsx";
 import { useTheme } from "./ThemeContext";
 import Llm_chat from "./Llm_chat";
-import { postToBackend, postChatPrompt } from "./chatTransport";
+import { postToBackend, postChatPrompt, obtenerCurriculumsUsuario } from "./chatTransport";
+import { useAuth } from "./AuthContext";
 import LoadIndicator from "./Components/LoadIndicator.jsx";
 import Markdown from 'react-markdown'
 import TypewriterMarkdown from "./Components/TypewriterMarkdown.jsx";
@@ -43,12 +44,16 @@ const SCREEN_STATES2 = {
 
 export default function Main() {
   const { mode } = useTheme();
+  const { usuario, estaAutenticado } = useAuth();
+  const usuarioId = usuario?.usuario_id || "";
 
   const [conversation, setConversation] = useState([]);
   const [humantext, setHumantext] = useState("");
   const [IA_chat_status, setIA_chat_status] = useState(false);
   const [iaStatusMessage, setIaStatusMessage] = useState("");
   const [chatHistory, setChatHistory] = useState([]);
+  const [curriculumsUsuario, setCurriculumsUsuario] = useState([]);
+  const [cvSeleccionado, setCvSeleccionado] = useState("automatico");
   const iaTextContainerRef = useRef(null);
   const isSubmittingRef = useRef(false);
 
@@ -137,6 +142,8 @@ Instrucciones:
         prompt: promptToSend,
         contexto_vacante: contextoVacanteSeleccionada,
         vacante: vacanteActiva ? (vacanteActiva.payload || vacanteActiva) : null,
+        usuario_id: usuarioId || undefined,
+        cv_id: cvSeleccionado || "automatico",
         system_prompt: systemPrompt,
         messages: [
           { role: "system", content: systemPrompt },
@@ -462,6 +469,42 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
     }
   }, [conversation, IA_chat_status]);
 
+  // Cargar lista de currículums del usuario autenticado para el selector del chat
+  useEffect(() => {
+    let activo = true;
+    const cargarCurriculums = async () => {
+      if (!estaAutenticado || !usuarioId) {
+        if (activo) {
+          setCurriculumsUsuario([]);
+          setCvSeleccionado("automatico");
+        }
+        return;
+      }
+      try {
+        const res = await obtenerCurriculumsUsuario(usuarioId);
+        if (!activo) return;
+        const lista = Array.isArray(res?.curriculums) ? res.curriculums : [];
+        setCurriculumsUsuario(lista);
+        setCvSeleccionado((prev) =>
+          prev === "automatico" || lista.some((cv) => String(cv?.id) === String(prev))
+            ? prev
+            : "automatico"
+        );
+      } catch (err) {
+        console.warn("[Portal IA] No se pudieron cargar los currículums del usuario:", err?.message || err);
+      }
+    };
+
+    cargarCurriculums();
+    window.addEventListener("autoempleo:curriculums-updated", cargarCurriculums);
+    window.addEventListener("focus", cargarCurriculums);
+    return () => {
+      activo = false;
+      window.removeEventListener("autoempleo:curriculums-updated", cargarCurriculums);
+      window.removeEventListener("focus", cargarCurriculums);
+    };
+  }, [estaAutenticado, usuarioId, usuario?.curriculums_ids?.length]);
+
   // Escuchar evento del logo para regresar suavemente al estado inicial
   React.useEffect(() => {
     const handleReset = () => {
@@ -562,8 +605,10 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
             url_oferta: p.url_oferta || p.URL || p.url || "",
             url_postular: p.url_postular || "",
             disponible_automatizacion: typeof p.disponible_automatizacion === "boolean" ? p.disponible_automatizacion : undefined,
+            requiere_cedula: typeof p.requiere_cedula === "boolean" ? p.requiere_cedula : undefined,
             latitud: p.latitud ?? p.lat ?? null,
             longitud: p.longitud ?? p.lng ?? p.lon ?? null,
+            ubicacion_exacta: typeof p.ubicacion_exacta === "boolean" ? p.ubicacion_exacta : undefined,
             sector: p.sector || null,
             fecha_publicacion: p.fecha_publicacion || p.fecha || p.Fecha || "Reciente"
           }
@@ -597,7 +642,7 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
         return (
           <div id="Job-Search-Frame2">
             {ofertaSeleccionada ? (
-              <Vacantes_screen ofertaSeleccionada={ofertaSeleccionada} />
+              <Vacantes_screen ofertaSeleccionada={ofertaSeleccionada} cvSeleccionado={cvSeleccionado} />
             ) : (
               "Selecciona una oferta para verla aquí"
             )}
@@ -788,7 +833,7 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
                   />
                   <div style={{ display: "flex", flexDirection: "row", gap: 2, alignItems: "center", width: "100%", justifyContent: "space-between" }}>
                     {removercontexto ? (
-                      <div style={{ display: "flex", justifyContent: "flex-start", alignItems: "center", maxWidth: 320, height: 30 }}>
+                      <div style={{ display: "flex", justifyContent: "flex-start", alignItems: "center", minWidth: 0, flex: 1, maxWidth: 300, height: 30 }}>
                         <div
                           title={
                             removercontexto?.payload?.Puesto ||
@@ -803,7 +848,8 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
                           }
                           style={{
                             width: "auto",
-                            maxWidth: 220,
+                            minWidth: 0,
+                            maxWidth: "100%",
                             height: 23,
                             backgroundColor: "black",
                             color: "white",
@@ -833,6 +879,7 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
                           onClick={() => setremovercontexto(null)}
                           style={{
                             width: 20,
+                            flexShrink: 0,
                             height: 23,
                             marginTop: 5,
                             backgroundColor: "black",
@@ -852,7 +899,78 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
                     ) : (
                       <div />
                     )}
-                    <div style={{ display: "flex", flexDirection: "row", gap: 2, alignItems: "center" }}>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "flex-start", alignItems: "center", height: 30, width: "100%" }}>
+                    <div style={{ display: "flex", flexDirection: "row", gap: 2, alignItems: "center", width: "100%", justifyContent: "space-between" }}>
+                      {(() => {
+                        const cvActivoSel = curriculumsUsuario.find(
+                          (cv) => String(cv?.id) === String(cvSeleccionado)
+                        );
+                        const tituloTooltipCv = cvActivoSel
+                          ? `Currículum activo: ${cvActivoSel.nombre || "CV"}${cvActivoSel.profesion ? ` — ${cvActivoSel.profesion}` : ""}`
+                          : "Currículum: Automático (selecciona el mejor CV según la vacante)";
+                        return (
+                          <div
+                            title={tituloTooltipCv}
+                            style={{
+                              width: "auto",
+                              maxWidth: 220,
+                              height: 23,
+                              backgroundColor: "white",
+                              color: "black",
+                              borderRadius: 5,
+                              fontSize: 11,
+                              display: "flex",
+                              alignItems: "center",
+                              padding: "0 6px",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap"
+                            }}
+                          >
+                            <select
+                              id="IA-chat-cv-select"
+                              className="ia-chat-cv-select"
+                              aria-label="Seleccionar currículum para el chat"
+                              value={cvSeleccionado}
+                              onChange={(e) => setCvSeleccionado(e.target.value)}
+                              disabled={IA_chat_status}
+                            >
+                              <option value="automatico">Automático</option>
+                              {curriculumsUsuario.map((cv) => {
+                                const tituloCv =
+                                  cv?.nombre ||
+                                  cv?.profesion ||
+                                  cv?.datos?.profesionTitulo ||
+                                  `Currículum ${cv?.id}`;
+                                const areaCv = cv?.profesion || cv?.datos?.profesionTitulo || "";
+                                const sufijoArea =
+                                  areaCv &&
+                                    !String(tituloCv).toLowerCase().includes(String(areaCv).toLowerCase())
+                                    ? ` (${areaCv})`
+                                    : "";
+                                return (
+                                  <option key={String(cv.id)} value={String(cv.id)}>
+                                    {`${tituloCv}${sufijoArea}${cv?.principal ? " ★" : ""}`}
+                                  </option>
+                                );
+                              })}
+                              {!estaAutenticado && (
+                                <option value="" disabled>
+                                  Inicia sesión para ver tus CVs
+                                </option>
+                              )}
+                              {estaAutenticado && curriculumsUsuario.length === 0 && (
+                                <option value="" disabled>
+                                  Sin currículums guardados
+                                </option>
+                              )}
+                            </select>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "row", gap: 2, alignItems: "center", flexShrink: 0 }}>
                       <div
                         style={{
                           width: 25,

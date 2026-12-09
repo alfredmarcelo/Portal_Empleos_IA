@@ -6,8 +6,8 @@ import time
 import logging
 import subprocess
 import unicodedata
-from typing import Dict, Any, List, Optional
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Body
+from typing import Dict, Any, List, Optional, Tuple
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Body, Query
 from pydantic import BaseModel
 import httpx
 
@@ -529,7 +529,12 @@ Genera ÚNICAMENTE el JSON válido con el 100% de los datos:"""
 
 @router.post("/api/upload_cv")
 @router.post("/api/parse_cv")
-async def upload_and_parse_cv(file: UploadFile = File(...)):
+async def upload_and_parse_cv(
+    file: UploadFile = File(...),
+    usuario_id: str = Query("default_user"),
+    mejorar_ia: bool = Query(False),
+    principal: bool = Query(False),
+):
     """Endpoint para subir un archivo de CV (PDF, DOCX, TXT) y procesarlo con el LLM."""
     filename = file.filename or "cv.pdf"
     content_bytes = await file.read()
@@ -556,11 +561,31 @@ async def upload_and_parse_cv(file: UploadFile = File(...)):
     if not parsed.get("id"):
         parsed["id"] = int(time.time() * 1000)
 
-    # Persistir automáticamente en MongoDB Community
+    if mejorar_ia:
+        try:
+            beautified = await beautify_cv_with_ollama(parsed)
+            if isinstance(beautified, dict) and isinstance(beautified.get("cv"), dict):
+                parsed = beautified["cv"]
+        except Exception as e:
+            logger.warning(f"No se pudo embellecer automáticamente tras subir CV ({e}); conservando extracción.")
+
+    if principal:
+        parsed["principal"] = True
+
+    # Persistir automáticamente en MongoDB Community y vincular al usuario
     try:
-        from curriculums_db import db_save_curriculum
-        saved_cv = db_save_curriculum(parsed)
+        from curriculums_db import db_save_curriculum, db_set_principal_curriculum
+        saved_cv = db_save_curriculum(parsed, usuario_id=usuario_id)
+        if principal and saved_cv.get("id") is not None:
+            db_set_principal_curriculum(saved_cv["id"], usuario_id=usuario_id)
+            saved_cv["principal"] = True
         parsed = saved_cv
+        try:
+            from usuarios_db import db_vincular_curriculum_usuario
+            linkedin_cv = ((parsed.get("datos") or {}).get("enlaces") or {}).get("linkedin") or ""
+            db_vincular_curriculum_usuario(usuario_id, parsed.get("id"), url_linkedin=linkedin_cv)
+        except Exception as link_err:
+            logger.warning(f"Aviso vinculando CV al usuario: {link_err}")
     except Exception as e:
         logger.warning(f"Aviso al guardar CV parseado en MongoDB: {e}")
 
@@ -679,7 +704,11 @@ def _detectar_valores_inventados_en_texto(texto_ia: str, corpus_norm: str) -> Li
     return hallazgos
 
 
-def _sanitizar_y_verificar_cv(orig_cv: Dict[str, Any], ia_payload: Dict[str, Any]) -> Dict[str, Any]:
+def _sanitizar_y_verificar_cv(
+    orig_cv: Dict[str, Any],
+    ia_payload: Dict[str, Any],
+    extra_corpus_text: str = "",
+) -> Dict[str, Any]:
     """
     Aplica las mejoras de redacción y campos adicionales sugeridos por la IA,
     verificando determinísticamente que NO exista ningún dato inventado ni alucinado.
@@ -688,6 +717,8 @@ def _sanitizar_y_verificar_cv(orig_cv: Dict[str, Any], ia_payload: Dict[str, Any
     ia_datos = ia_payload.get("datos") if isinstance(ia_payload.get("datos"), dict) else ia_payload
 
     corpus_bruto = _collect_source_corpus(orig_cv)
+    if extra_corpus_text:
+        corpus_bruto = f"{corpus_bruto}\n{extra_corpus_text}"
     corpus_norm = _norm_txt(corpus_bruto)
 
     # 1. Datos personales de contacto: preservar estrictamente los reales
@@ -1146,3 +1177,328 @@ async def beautify_cv_endpoint(payload: Dict[str, Any] = Body(...)):
     """Reestructura y embellece un CV con Ollama local garantizando cero datos inventados."""
     cv_obj = payload.get("cv") if isinstance(payload.get("cv"), dict) else payload
     return await beautify_cv_with_ollama(cv_obj)
+
+
+# ==============================================================================
+# Generación de CV personalizado desde entrevista guiada (Wizard + IA local)
+# ==============================================================================
+
+class ExperienciaEntrevistaItem(BaseModel):
+    puesto: Optional[str] = ""
+    empresa: Optional[str] = ""
+    periodo: Optional[str] = ""
+    descripcion: Optional[str] = ""
+
+
+class EducacionEntrevistaItem(BaseModel):
+    titulo: Optional[str] = ""
+    institucion: Optional[str] = ""
+    periodo: Optional[str] = ""
+
+
+class EntrevistaCVRequest(BaseModel):
+    usuario_id: str = "default_user"
+    nombre_cv: Optional[str] = ""
+    marcar_principal: bool = True
+    nombre_completo: str
+    email: Optional[str] = ""
+    telefono: Optional[str] = ""
+    ubicacion: Optional[str] = ""
+    objetivo_o_profesion: Optional[str] = ""
+    resumen_libre: Optional[str] = ""
+    linkedin: Optional[str] = ""
+    github: Optional[str] = ""
+    portafolio: Optional[str] = ""
+    sin_experiencia: bool = False
+    experiencia_libre: Optional[str] = ""
+    experiencias: Optional[List[ExperienciaEntrevistaItem]] = None
+    educacion_libre: Optional[str] = ""
+    educaciones: Optional[List[EducacionEntrevistaItem]] = None
+    certificaciones_libre: Optional[str] = ""
+    habilidades_texto: Optional[str] = ""
+    idiomas_texto: Optional[str] = ""
+
+
+def _parsear_lista_texto_libre(texto: str) -> List[str]:
+    if not texto or not str(texto).strip():
+        return []
+    partes = re.split(r"[,;\n•|]+", str(texto))
+    limpias = []
+    vistas = set()
+    for p in partes:
+        val = p.strip().strip(".")
+        if not val:
+            continue
+        k = val.lower()
+        if k not in vistas:
+            vistas.add(k)
+            limpias.append(val)
+    return limpias
+
+
+def _parsear_idiomas_texto(texto: str) -> List[Dict[str, str]]:
+    items = _parsear_lista_texto_libre(texto)
+    salida: List[Dict[str, str]] = []
+    for item in items:
+        m = re.match(r"^([A-Za-zÁÉÍÓÚáéíóúñÑ\s]+?)(?:\s*[-:(]\s*([^)]+)\)?)?$", item)
+        if m:
+            idioma = (m.group(1) or "").strip()
+            nivel = (m.group(2) or "").strip()
+            if idioma:
+                salida.append({"idioma": idioma, "nivel": nivel})
+        else:
+            salida.append({"idioma": item, "nivel": ""})
+    return salida
+
+
+def _construir_cv_base_entrevista(req: EntrevistaCVRequest) -> Tuple[Dict[str, Any], str]:
+    """Construye el CV base determinístico y el corpus literal de la entrevista."""
+    from datetime import datetime
+
+    nombre_comp = (req.nombre_completo or "").strip()
+    objetivo = (req.objetivo_o_profesion or "").strip()
+    resumen_raw = (req.resumen_libre or "").strip()
+
+    experiencias_est: List[Dict[str, str]] = []
+    if not req.sin_experiencia:
+        for item in (req.experiencias or []):
+            pue = (item.puesto or "").strip()
+            emp = (item.empresa or "").strip()
+            per = (item.periodo or "").strip()
+            desc = (item.descripcion or "").strip()
+            if pue or emp or desc:
+                experiencias_est.append({
+                    "puesto": pue or "Experiencia Profesional",
+                    "empresa": emp,
+                    "periodo": per,
+                    "descripcion": _normalizar_vinetas(desc) if desc else "",
+                })
+
+    educaciones_est: List[Dict[str, str]] = []
+    for ed in (req.educaciones or []):
+        tit = (ed.titulo or "").strip()
+        inst = (ed.institucion or "").strip()
+        per = (ed.periodo or "").strip()
+        if tit or inst:
+            educaciones_est.append({
+                "titulo": tit,
+                "institucion": inst,
+                "periodo": per,
+            })
+
+    certs_est: List[Dict[str, str]] = []
+    for c_item in _parsear_lista_texto_libre(req.certificaciones_libre or ""):
+        certs_est.append({"titulo": c_item, "institucion": "", "periodo": ""})
+
+    habilidades_est = _parsear_lista_texto_libre(req.habilidades_texto or "")
+    idiomas_est = _parsear_idiomas_texto(req.idiomas_texto or "")
+
+    enlaces = {
+        "linkedin": (req.linkedin or "").strip(),
+        "github": (req.github or "").strip(),
+        "portafolio": (req.portafolio or "").strip(),
+    }
+
+    fecha_hoy = datetime.now().strftime("%d %b %Y")
+    profesion_sub = " • ".join(habilidades_est[:3]) if habilidades_est else (objetivo or "Profesional")
+
+    cv_base = {
+        "id": int(time.time() * 1000),
+        "nombre": (req.nombre_cv or "").strip() or f"CV {nombre_comp}",
+        "profesion": profesion_sub[:80],
+        "fecha": fecha_hoy,
+        "principal": bool(req.marcar_principal),
+        "formato": "harvard",
+        "datos": {
+            "nombreCompleto": nombre_comp,
+            "profesionTitulo": objetivo or "Profesional",
+            "email": (req.email or "").strip(),
+            "telefono": (req.telefono or "").strip(),
+            "ubicacion": (req.ubicacion or "").strip(),
+            "resumen": resumen_raw or objetivo,
+            "habilidades": habilidades_est,
+            "experiencia": experiencias_est,
+            "educacion": educaciones_est,
+            "certificaciones": certs_est,
+            "idiomas": idiomas_est,
+            "proyectos": [],
+            "enlaces": enlaces,
+        },
+    }
+
+    corpus_extra = "\n".join([
+        nombre_comp,
+        objetivo,
+        resumen_raw,
+        (req.experiencia_libre or "").strip(),
+        (req.educacion_libre or "").strip(),
+        (req.certificaciones_libre or "").strip(),
+        (req.habilidades_texto or "").strip(),
+        (req.idiomas_texto or "").strip(),
+        enlaces["linkedin"],
+        enlaces["github"],
+        enlaces["portafolio"],
+    ])
+    return cv_base, corpus_extra
+
+
+@router.post("/api/cv/generar_desde_entrevista")
+async def generar_cv_desde_entrevista_endpoint(req: EntrevistaCVRequest):
+    """
+    Transforma las respuestas guiadas del wizard en un CV profesional estructurado
+    usando Ollama local (con validación anti-alucinación y fallback determinístico),
+    lo guarda en MongoDB y lo vincula al usuario.
+    """
+    if len((req.nombre_completo or "").strip()) < 2:
+        raise HTTPException(status_code=400, detail="Ingresa tu nombre completo para generar el currículum.")
+
+    cv_base, corpus_extra = _construir_cv_base_entrevista(req)
+    ia_aplicada = False
+    model_used: Optional[str] = None
+    aviso = ""
+    campos_extra_activos: List[str] = []
+
+    entrevista_payload = {
+        "datos_personales": {
+            "nombreCompleto": cv_base["datos"]["nombreCompleto"],
+            "email": cv_base["datos"]["email"],
+            "telefono": cv_base["datos"]["telefono"],
+            "ubicacion": cv_base["datos"]["ubicacion"],
+            "enlaces": cv_base["datos"]["enlaces"],
+        },
+        "perfil_y_objetivo": {
+            "objetivo_o_profesion": (req.objetivo_o_profesion or "").strip(),
+            "cuentanos_sobre_ti": (req.resumen_libre or "").strip(),
+        },
+        "experiencia_laboral": {
+            "sin_experiencia": bool(req.sin_experiencia),
+            "experiencias_estructuradas": cv_base["datos"]["experiencia"],
+            "experiencia_texto_libre": (req.experiencia_libre or "").strip(),
+        },
+        "educacion_y_certificaciones": {
+            "estudios_estructurados": cv_base["datos"]["educacion"],
+            "educacion_texto_libre": (req.educacion_libre or "").strip(),
+            "certificaciones_texto": (req.certificaciones_libre or "").strip(),
+        },
+        "habilidades_e_idiomas": {
+            "habilidades_texto": (req.habilidades_texto or "").strip(),
+            "idiomas_texto": (req.idiomas_texto or "").strip(),
+        },
+    }
+
+    system_prompt = (
+        "Eres un redactor ejecutivo y arquitecto de currículums profesional (estándar Harvard / ATS) en español.\n"
+        "El candidato acaba de responder una entrevista guiada con sus propias palabras (algunas respuestas pueden ser informales o en texto libre).\n"
+        "Tu objetivo es CREAR un currículum profesional altamente estructurado, claro e impactante usando ÚNICAMENTE la información provista en sus respuestas.\n"
+        "REGLAS ESTRICTAS ANTI-ALUCINACIÓN:\n"
+        "1. NUNCA inventes empresas, puestos, fechas, años, títulos universitarios, certificaciones, idiomas, porcentajes ni métricas numéricas que no estén en la entrevista.\n"
+        "2. Si `sin_experiencia` es true, deja `experiencia: []`.\n"
+        "3. Transforma frases cotidianas en redacción ejecutiva profesional (resumen impersonal en tercera persona de 2–4 oraciones y viñetas '\\n• ' iniciadas con verbos de acción en español).\n"
+        "4. Preserva exactamente los datos de contacto y URLs reales.\n"
+        "5. Responde ÚNICAMENTE con un objeto JSON válido."
+    )
+
+    user_prompt = f"""Convierte estas respuestas de entrevista en un currículum profesional JSON con esta estructura exacta:
+{{
+  "profesion": "Máx 3 especialidades reales separadas por •",
+  "datos": {{
+    "nombreCompleto": "exacto al original",
+    "profesionTitulo": "Título profesional limpio y conciso",
+    "email": "exacto",
+    "telefono": "exacto",
+    "ubicacion": "exacto",
+    "resumen": "2 a 4 oraciones profesionales en tercera persona impersonal (ej. 'Profesional especializado en...')",
+    "habilidades": ["lista limpia y capitalizada sin repetir idiomas"],
+    "experiencia": [{{"puesto": "...", "empresa": "...", "periodo": "...", "descripcion": "• Verbo de acción...\\n• ..."}}],
+    "educacion": [{{"titulo": "...", "institucion": "...", "periodo": "..."}}],
+    "certificaciones": [{{"titulo": "...", "institucion": "...", "periodo": ""}}],
+    "idiomas": [{{"idioma": "...", "nivel": "..."}}],
+    "proyectos": [],
+    "enlaces": {{"linkedin": "...", "github": "...", "portafolio": "..."}}
+  }}
+}}
+
+RESPUESTAS DEL CANDIDATO:
+{json.dumps(entrevista_payload, ensure_ascii=False, indent=2)}"""
+
+    try:
+        async with httpx.AsyncClient(timeout=95.0) as client:
+            model_used = await _seleccionar_modelo_ollama(client)
+            resp = await client.post(
+                f"{OLLAMA_BASE_URL}/api/chat",
+                json={
+                    "model": model_used,
+                    "think": False,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    "format": "json",
+                    "stream": False,
+                    "options": {
+                        "temperature": 0.1,
+                        "num_predict": 3500,
+                        "num_ctx": 16384,
+                    },
+                },
+            )
+            resp.raise_for_status()
+            msg = (resp.json() or {}).get("message") or {}
+            raw_content = (msg.get("content") or msg.get("thinking") or "").strip()
+            parsed = extract_json_safely(raw_content)
+
+            if isinstance(parsed, dict) and parsed:
+                verificado = _sanitizar_y_verificar_cv(cv_base, parsed, extra_corpus_text=corpus_extra)
+                cv_base = verificado["cv"]
+                campos_extra_activos = verificado.get("campos_extra_activos") or []
+                ia_aplicada = True
+            else:
+                aviso = "La IA no devolvió JSON válido; se guardó la estructura base con tus respuestas."
+    except Exception as exc:
+        logger.warning("Ollama no disponible en generar_cv_desde_entrevista (%s); usando estructura base.", exc)
+        aviso = "Ollama no estuvo disponible en este momento; guardamos tu CV estructurado para que puedas editarlo o embellecerlo luego."
+
+    # Si Ollama falló o el usuario solo llenó texto libre de experiencia/educación sin tarjetas
+    if not req.sin_experiencia and not cv_base["datos"].get("experiencia") and (req.experiencia_libre or "").strip():
+        cv_base["datos"]["experiencia"] = [{
+            "puesto": (req.objetivo_o_profesion or "").strip() or "Experiencia Laboral",
+            "empresa": "",
+            "periodo": "",
+            "descripcion": _normalizar_vinetas(req.experiencia_libre or ""),
+        }]
+    if not cv_base["datos"].get("educacion") and (req.educacion_libre or "").strip():
+        cv_base["datos"]["educacion"] = [{
+            "titulo": (req.educacion_libre or "").strip(),
+            "institucion": "",
+            "periodo": "",
+        }]
+
+    usuario_id = (req.usuario_id or "default_user").strip() or "default_user"
+    try:
+        from curriculums_db import db_save_curriculum, db_set_principal_curriculum
+        saved_cv = db_save_curriculum(cv_base, usuario_id=usuario_id)
+        if req.marcar_principal and saved_cv.get("id") is not None:
+            db_set_principal_curriculum(saved_cv["id"], usuario_id=usuario_id)
+            saved_cv["principal"] = True
+    except Exception as db_err:
+        logger.error("Error guardando CV generado en MongoDB: %s", db_err)
+        raise HTTPException(status_code=500, detail=f"No se pudo guardar el currículum en MongoDB: {db_err}")
+
+    try:
+        from usuarios_db import db_vincular_curriculum_usuario
+        db_vincular_curriculum_usuario(
+            usuario_id=usuario_id,
+            cv_id=saved_cv.get("id"),
+            url_linkedin=cv_base["datos"]["enlaces"].get("linkedin") or "",
+        )
+    except Exception as link_err:
+        logger.warning("Aviso vinculando CV al usuario en Usuarios_App: %s", link_err)
+
+    return {
+        "status": "success",
+        "ia_aplicada": ia_aplicada,
+        "model_used": model_used,
+        "aviso": aviso,
+        "curriculum": saved_cv,
+        "campos_extra_activos": campos_extra_activos,
+    }
