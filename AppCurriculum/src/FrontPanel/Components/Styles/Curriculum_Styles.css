@@ -1044,9 +1044,30 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 10px 16px;
+    gap: 10px;
+    padding: 8px 14px;
     min-height: 42px;
     box-sizing: border-box;
+    flex-wrap: wrap;
+}
+
+.preview-toolbar-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.preview-page-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background-color: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    white-space: nowrap;
 }
 
 .preview-toolbar-title {
@@ -1083,63 +1104,196 @@
     filter: brightness(1.15);
 }
 
-/* Scroll de la preview */
+/* Scroll de la preview y paginación por hojas tamaño Carta */
 .preview-scroll {
     flex: 1;
     overflow-y: auto;
     display: flex;
-    justify-content: center;
-    align-items: flex-start;
-    padding: 24px 20px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    padding: 10px 12px 20px 12px;
     scrollbar-width: thin;
+    position: relative;
+    box-sizing: border-box;
+}
+
+.preview-document.preview-paginated {
+    width: 100%;
+    max-width: 816px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+    padding: 0 !important;
+    margin: 0 auto 12px auto;
+    background: transparent !important;
+    box-shadow: none !important;
+    border: none !important;
+    min-height: 0 !important;
+    box-sizing: border-box;
+}
+
+.cv-sheet-wrapper {
+    width: 100%;
+    max-width: 816px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    box-sizing: border-box;
+}
+
+.cv-sheet {
+    width: 100%;
+    max-width: 816px;
+    padding: 26px 32px;
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.22);
+    border: 1px solid rgba(15, 23, 42, 0.12);
+    border-radius: 3px;
+    background-color: #ffffff !important;
+    box-sizing: border-box;
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+}
+
+.cv-sheet.harvard-doc {
+    color: #000000 !important;
+    font-family: "Times New Roman", Times, "Georgia", Garamond, serif !important;
+    line-height: 1.42;
+}
+
+.cv-sheet.cronologico-doc {
+    color: #1e293b !important;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
+    line-height: 1.44;
+}
+
+.cv-sheet.funcional-doc {
+    color: #0f172a !important;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
+    line-height: 1.44;
+}
+
+.cv-sheet-content {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    width: 100%;
+}
+
+.cv-block {
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.cv-block-header {
+    margin-bottom: 10px;
+}
+
+.cv-block-section {
+    margin-top: 11px;
+}
+
+.cv-block-cont {
+    margin-top: 0;
+}
+
+.cv-sheet-content > .cv-block:first-child {
+    margin-top: 0;
+}
+
+.cv-sheet-page-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    letter-spacing: 0.25px;
+    padding: 2px 10px;
+    border-radius: 999px;
+    background-color: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+}
+
+/* Host oculto offscreen para medición milimétrica exacta por bloque */
+.cv-measure-host {
+    position: fixed !important;
+    left: -12000px !important;
+    top: 0 !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+    z-index: -1 !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+}
+
+.cv-sheet-measure {
+    width: 100%;
+    padding: 26px 32px;
+    box-sizing: border-box;
+    text-align: left;
+}
+
+.cv-measure-host.harvard-doc {
+    font-family: "Times New Roman", Times, "Georgia", Garamond, serif !important;
+    line-height: 1.42;
+}
+
+.cv-measure-host.cronologico-doc,
+.cv-measure-host.funcional-doc {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
+    line-height: 1.44;
 }
 
 /* Documento de CV — Formato Oficial Harvard (Clean Ivy League Style) */
 .preview-document.harvard-doc {
     width: 100%;
-    max-width: 740px;
+    max-width: 816px;
     background-color: #ffffff !important;
     color: #000000 !important;
     font-family: "Times New Roman", Times, "Georgia", Garamond, serif !important;
-    padding: 44px 50px 50px 50px;
-    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.35);
-    border-radius: 2px;
+    padding: 26px 32px;
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.25);
+    border-radius: 3px;
     display: flex;
     flex-direction: column;
-    gap: 13px;
+    gap: 12px;
     box-sizing: border-box;
     min-height: 820px;
     height: auto;
-    line-height: 1.38;
+    line-height: 1.42;
     text-align: left;
-    margin-bottom: 24px;
+    margin-bottom: 16px;
 }
 
 /* Cabecera Harvard: Nombre centrado y datos de contacto en una sola línea */
 .harvard-header {
     text-align: center;
-    margin-bottom: 5px;
+    margin-bottom: 4px;
 }
 
 .harvard-name {
     font-family: "Times New Roman", Times, "Georgia", Garamond, serif !important;
-    font-size: 23px;
+    font-size: 26px;
     font-weight: 700;
     text-transform: uppercase;
-    letter-spacing: 0.8px;
+    letter-spacing: 0.7px;
     color: #000000 !important;
     margin: 0 0 4px 0;
+    line-height: 1.15;
 }
 
 .harvard-subheading {
-    font-size: 13.5px;
+    font-size: 15.5px;
     font-style: italic;
     color: #222222 !important;
-    margin-bottom: 4px;
+    margin-bottom: 5px;
 }
 
 .harvard-contact {
-    font-size: 12px;
+    font-size: 13.5px;
     color: #000000 !important;
     display: flex;
     justify-content: center;
@@ -1160,23 +1314,23 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
-    margin-top: 5px;
+    margin-top: 2px;
 }
 
 .harvard-section-title {
     font-family: "Times New Roman", Times, "Georgia", Garamond, serif !important;
-    font-size: 13.5px;
+    font-size: 15.5px;
     font-weight: 700;
     text-transform: uppercase;
-    letter-spacing: 0.8px;
+    letter-spacing: 0.6px;
     color: #000000 !important;
     border-bottom: 1.5px solid #000000 !important;
     padding-bottom: 2px;
-    margin: 0;
+    margin: 0 0 3px 0;
 }
 
 .harvard-summary {
-    font-size: 12.5px;
+    font-size: 14.2px;
     line-height: 1.45;
     color: #000000 !important;
     margin: 2px 0 0 0;
@@ -1187,8 +1341,8 @@
 .harvard-entry {
     display: flex;
     flex-direction: column;
-    gap: 1.5px;
-    margin-bottom: 7px;
+    gap: 2px;
+    margin-bottom: 8px;
 }
 
 .harvard-entry:last-child {
@@ -1200,8 +1354,8 @@
     justify-content: space-between;
     align-items: baseline;
     gap: 12px;
-    font-size: 13px;
-    line-height: 1.35;
+    font-size: 14.5px;
+    line-height: 1.38;
 }
 
 .harvard-org {
@@ -1236,10 +1390,10 @@
 }
 
 .harvard-bullets li {
-    font-size: 12.5px;
-    line-height: 1.4;
+    font-size: 14px;
+    line-height: 1.42;
     color: #000000 !important;
-    margin-bottom: 2.5px;
+    margin-bottom: 3px;
     text-align: justify;
 }
 
@@ -1247,13 +1401,13 @@
 .harvard-skills-block {
     display: flex;
     flex-direction: column;
-    gap: 3.5px;
+    gap: 4px;
     margin-top: 2px;
 }
 
 .harvard-skill-line {
-    font-size: 12.5px;
-    line-height: 1.4;
+    font-size: 14px;
+    line-height: 1.42;
     color: #000000 !important;
     margin: 0;
 }
@@ -1293,7 +1447,7 @@
     padding: 5px 12px;
     font-size: 12px;
     font-weight: 500;
-    color: white;
+    color: var(--text-secondary);
     background: transparent;
     border: none;
     border-radius: 6px;
@@ -1323,36 +1477,36 @@
    ═══════════════════════════════════════════════════ */
 .preview-document.cronologico-doc {
     width: 100%;
-    max-width: 740px;
+    max-width: 816px;
     background-color: #ffffff !important;
     color: #1e293b !important;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
-    padding: 38px 44px 44px 44px;
-    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.35);
-    border-radius: 4px;
+    padding: 26px 32px;
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.25);
+    border-radius: 3px;
     display: flex;
     flex-direction: column;
-    gap: 15px;
+    gap: 14px;
     box-sizing: border-box;
     min-height: 820px;
     height: auto;
-    line-height: 1.45;
+    line-height: 1.44;
     text-align: left;
-    margin-bottom: 24px;
+    margin-bottom: 16px;
 }
 
 /* Cabecera Cronológico Inverso */
 .crono-header {
     border-bottom: 2px solid #e2e8f0;
-    padding-bottom: 12px;
+    padding-bottom: 10px;
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 4px;
 }
 
 .crono-name {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
-    font-size: 24px;
+    font-size: 26px;
     font-weight: 800;
     letter-spacing: -0.4px;
     color: #0f172a !important;
@@ -1361,7 +1515,7 @@
 }
 
 .crono-subheading {
-    font-size: 14px;
+    font-size: 15.5px;
     font-weight: 600;
     color: #2563eb !important;
     margin: 0;
@@ -1373,7 +1527,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 12px;
-    font-size: 11.5px;
+    font-size: 13.5px;
     color: #475569 !important;
     margin-top: 3px;
 }
@@ -1403,12 +1557,12 @@
     gap: 8px;
     border-bottom: 1.5px solid #cbd5e1;
     padding-bottom: 4px;
-    margin-bottom: 2px;
+    margin-bottom: 4px;
 }
 
 .crono-section-bar {
     width: 4px;
-    height: 15px;
+    height: 16px;
     background-color: #2563eb;
     border-radius: 2px;
     display: inline-block;
@@ -1417,7 +1571,7 @@
 
 .crono-section-title {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
-    font-size: 13.5px;
+    font-size: 15.5px;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.5px;
@@ -1426,8 +1580,8 @@
 }
 
 .crono-summary {
-    font-size: 12px;
-    line-height: 1.5;
+    font-size: 14px;
+    line-height: 1.48;
     color: #334155 !important;
     margin: 0;
     text-align: justify;
@@ -1437,9 +1591,9 @@
 .crono-timeline {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 0;
     position: relative;
-    padding-left: 14px;
+    padding-left: 15px;
     border-left: 2px solid #e2e8f0;
     margin-left: 4px;
 }
@@ -1449,12 +1603,13 @@
     flex-direction: column;
     gap: 3px;
     position: relative;
+    padding-bottom: 10px;
 }
 
 .crono-entry::before {
     content: "";
     position: absolute;
-    left: -19px;
+    left: -20px;
     top: 5px;
     width: 8px;
     height: 8px;
@@ -1462,6 +1617,10 @@
     background-color: #2563eb;
     border: 2px solid #ffffff;
     box-shadow: 0 0 0 1px #cbd5e1;
+}
+
+.crono-entry.crono-entry-cont::before {
+    display: none;
 }
 
 .crono-entry-header {
@@ -1478,14 +1637,14 @@
 }
 
 .crono-entry-role {
-    font-size: 13px;
+    font-size: 14.5px;
     font-weight: 700;
     color: #0f172a !important;
-    line-height: 1.3;
+    line-height: 1.32;
 }
 
 .crono-entry-company {
-    font-size: 12px;
+    font-size: 13.5px;
     font-weight: 600;
     color: #475569 !important;
 }
@@ -1497,11 +1656,11 @@
 
 .crono-date-badge {
     display: inline-block;
-    padding: 2px 8px;
+    padding: 2px 9px;
     border-radius: 4px;
     background-color: #f1f5f9;
     border: 1px solid #e2e8f0;
-    font-size: 11px;
+    font-size: 12.5px;
     font-weight: 600;
     color: #1e293b !important;
     white-space: nowrap;
@@ -1511,13 +1670,13 @@
 
 .crono-bullets {
     margin: 4px 0 0 0;
-    padding-left: 16px;
+    padding-left: 18px;
     list-style-type: disc;
 }
 
 .crono-bullets li {
-    font-size: 11.5px;
-    line-height: 1.45;
+    font-size: 14px;
+    line-height: 1.44;
     color: #334155 !important;
     margin-bottom: 3px;
     text-align: justify;
@@ -1537,11 +1696,11 @@
 
 .crono-skill-pill {
     display: inline-block;
-    padding: 3px 9px;
+    padding: 4px 10px;
     background-color: #f8fafc;
     border: 1px solid #cbd5e1;
     border-radius: 100px;
-    font-size: 11px;
+    font-size: 12.5px;
     font-weight: 500;
     color: #1e293b !important;
     line-height: 1.3;
@@ -1552,35 +1711,35 @@
    ═══════════════════════════════════════════════════ */
 .preview-document.funcional-doc {
     width: 100%;
-    max-width: 740px;
+    max-width: 816px;
     background-color: #ffffff !important;
     color: #0f172a !important;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
-    padding: 38px 44px 44px 44px;
-    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.35);
-    border-radius: 4px;
+    padding: 26px 32px;
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.25);
+    border-radius: 3px;
     display: flex;
     flex-direction: column;
-    gap: 15px;
+    gap: 14px;
     box-sizing: border-box;
     min-height: 820px;
     height: auto;
-    line-height: 1.45;
+    line-height: 1.44;
     text-align: left;
-    margin-bottom: 24px;
+    margin-bottom: 16px;
 }
 
 .funcional-header {
     border-bottom: 2.5px solid #0284c7;
-    padding-bottom: 12px;
+    padding-bottom: 10px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 5px;
 }
 
 .funcional-name {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
-    font-size: 24px;
+    font-size: 26px;
     font-weight: 800;
     letter-spacing: -0.4px;
     color: #0f172a !important;
@@ -1589,7 +1748,7 @@
 }
 
 .funcional-subheading {
-    font-size: 14px;
+    font-size: 15.5px;
     font-weight: 600;
     color: #0284c7 !important;
     margin: 0;
@@ -1601,7 +1760,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 14px;
-    font-size: 11.5px;
+    font-size: 13.5px;
     color: #475569 !important;
     margin-top: 3px;
 }
@@ -1627,24 +1786,24 @@
 .funcional-section-header {
     border-bottom: 1.5px solid #e2e8f0;
     padding-bottom: 4px;
-    margin-bottom: 2px;
+    margin-bottom: 4px;
 }
 
 .funcional-section-title {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
-    font-size: 13px;
+    font-size: 15.5px;
     font-weight: 700;
     text-transform: uppercase;
-    letter-spacing: 0.6px;
+    letter-spacing: 0.5px;
     color: #0f172a !important;
     border-left: 3.5px solid #0284c7;
-    padding-left: 7px;
+    padding-left: 8px;
     margin: 0;
 }
 
 .funcional-summary {
-    font-size: 12px;
-    line-height: 1.5;
+    font-size: 14px;
+    line-height: 1.48;
     color: #334155 !important;
     margin: 0;
     text-align: justify;
@@ -1662,11 +1821,11 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 4px 11px;
+    padding: 5px 12px;
     background-color: #f0f9ff;
     border: 1px solid #bae6fd;
     border-radius: 6px;
-    font-size: 11.5px;
+    font-size: 13.5px;
     font-weight: 600;
     color: #0369a1 !important;
     transition: all 0.2s ease;
@@ -1679,19 +1838,20 @@
 
 .funcional-skill-bullet {
     color: #0284c7;
-    font-size: 8px;
+    font-size: 9px;
 }
 
 .funcional-experience-list {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
 }
 
 .funcional-entry {
     display: flex;
     flex-direction: column;
     gap: 4px;
+    padding-bottom: 9px;
 }
 
 .funcional-entry-header {
@@ -1708,14 +1868,14 @@
 }
 
 .funcional-entry-role {
-    font-size: 13px;
+    font-size: 14.5px;
     font-weight: 700;
     color: #0f172a !important;
-    line-height: 1.3;
+    line-height: 1.32;
 }
 
 .funcional-entry-company {
-    font-size: 12px;
+    font-size: 13.5px;
     font-weight: 600;
     color: #475569 !important;
 }
@@ -1727,11 +1887,11 @@
 
 .funcional-date {
     display: inline-block;
-    padding: 2px 8px;
+    padding: 2px 9px;
     border-radius: 4px;
     background-color: #f8fafc;
     border: 1px solid #e2e8f0;
-    font-size: 11px;
+    font-size: 12.5px;
     font-weight: 600;
     color: #334155 !important;
     white-space: nowrap;
@@ -1741,13 +1901,13 @@
 
 .funcional-bullets {
     margin: 4px 0 0 0;
-    padding-left: 16px;
+    padding-left: 18px;
     list-style-type: disc;
 }
 
 .funcional-bullets li {
-    font-size: 11.5px;
-    line-height: 1.45;
+    font-size: 14px;
+    line-height: 1.44;
     color: #334155 !important;
     margin-bottom: 3px;
     text-align: justify;
@@ -1768,8 +1928,9 @@
     display: flex;
     justify-content: space-between;
     align-items: baseline;
-    font-size: 12.5px;
+    font-size: 14px;
     gap: 10px;
+    padding-bottom: 6px;
 }
 
 .funcional-edu-degree {
@@ -1779,13 +1940,13 @@
 
 .funcional-edu-school {
     color: #475569 !important;
-    font-size: 11.5px;
+    font-size: 13.5px;
     margin-left: 6px;
 }
 
 .funcional-edu-date {
     font-style: italic;
-    font-size: 11px;
+    font-size: 12.5px;
     color: #64748b !important;
     white-space: nowrap;
 }
@@ -1832,6 +1993,9 @@
     #Content_Nav_Curriculum_Screen,
     #Content_Left,
     .preview-toolbar,
+    .preview-page-badge,
+    .cv-sheet-page-label,
+    .cv-measure-host,
     .btn-download,
     .btn-action,
     .item_curriculum_upload,
@@ -1854,7 +2018,8 @@
     #Curriculum_screen,
     #Content_Curriculum_Screen,
     #Content_Rigth,
-    .preview-scroll {
+    .preview-scroll,
+    .preview-document.preview-paginated {
         display: block !important;
         position: static !important;
         width: 100% !important;
@@ -1871,6 +2036,34 @@
         backdrop-filter: none !important;
         transform: none !important;
         z-index: auto !important;
+        gap: 0 !important;
+    }
+
+    .cv-sheet-wrapper {
+        display: block !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+    }
+
+    .cv-sheet-wrapper:not(:last-child) {
+        page-break-after: always !important;
+        break-after: page !important;
+    }
+
+    .cv-sheet {
+        display: block !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        min-height: 0 !important;
+        height: auto !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        border: none !important;
+        box-shadow: none !important;
+        border-radius: 0 !important;
+        background: #ffffff !important;
     }
 
     /* Documento Harvard impreso a tamaño real */
@@ -1900,7 +2093,7 @@
 
     .harvard-name {
         font-family: "Times New Roman", Times, "Georgia", Garamond, serif !important;
-        font-size: 19pt !important;
+        font-size: 20pt !important;
         font-weight: 700 !important;
         text-transform: uppercase !important;
         letter-spacing: 0.6pt !important;
@@ -1910,7 +2103,7 @@
     }
 
     .harvard-subheading {
-        font-size: 11pt !important;
+        font-size: 11.5pt !important;
         font-style: italic !important;
         color: #222222 !important;
         margin-bottom: 3pt !important;
@@ -1918,7 +2111,7 @@
     }
 
     .harvard-contact {
-        font-size: 9.5pt !important;
+        font-size: 10pt !important;
         color: #000000 !important;
         display: flex !important;
         justify-content: center !important;
@@ -1945,7 +2138,7 @@
 
     .harvard-section-title {
         font-family: "Times New Roman", Times, "Georgia", Garamond, serif !important;
-        font-size: 11pt !important;
+        font-size: 11.5pt !important;
         font-weight: 700 !important;
         text-transform: uppercase !important;
         letter-spacing: 0.6pt !important;
@@ -1956,8 +2149,8 @@
     }
 
     .harvard-summary {
-        font-size: 9.5pt !important;
-        line-height: 1.35 !important;
+        font-size: 10.5pt !important;
+        line-height: 1.38 !important;
         color: #000000 !important;
         margin: 2pt 0 0 0 !important;
         text-align: justify !important;
@@ -1979,15 +2172,15 @@
         display: flex !important;
         justify-content: space-between !important;
         align-items: baseline !important;
-        font-size: 9.5pt !important;
-        line-height: 1.3 !important;
+        font-size: 10.5pt !important;
+        line-height: 1.34 !important;
         width: 100% !important;
     }
 
     .harvard-org {
         font-weight: 700 !important;
         color: #000000 !important;
-        font-size: 9.5pt !important;
+        font-size: 10.5pt !important;
     }
 
     .harvard-loc {
@@ -1995,13 +2188,13 @@
         color: #000000 !important;
         text-align: right !important;
         white-space: nowrap !important;
-        font-size: 9.5pt !important;
+        font-size: 10.5pt !important;
     }
 
     .harvard-sub {
         font-style: italic !important;
         color: #000000 !important;
-        font-size: 9.5pt !important;
+        font-size: 10.5pt !important;
     }
 
     .harvard-date {
@@ -2009,7 +2202,7 @@
         color: #000000 !important;
         text-align: right !important;
         white-space: nowrap !important;
-        font-size: 9.5pt !important;
+        font-size: 10.5pt !important;
     }
 
     /* Viñetas / Bullets Harvard */
@@ -2020,10 +2213,10 @@
     }
 
     .harvard-bullets li {
-        font-size: 9.5pt !important;
-        line-height: 1.32 !important;
+        font-size: 10.5pt !important;
+        line-height: 1.36 !important;
         color: #000000 !important;
-        margin-bottom: 1.8pt !important;
+        margin-bottom: 2pt !important;
         text-align: justify !important;
     }
 
@@ -2034,8 +2227,8 @@
     }
 
     .harvard-skill-line {
-        font-size: 9.5pt !important;
-        line-height: 1.32 !important;
+        font-size: 10.5pt !important;
+        line-height: 1.36 !important;
         color: #000000 !important;
         margin: 0 !important;
     }
@@ -2070,7 +2263,7 @@
     }
 
     .crono-name {
-        font-size: 19pt !important;
+        font-size: 20pt !important;
         font-weight: 800 !important;
         letter-spacing: -0.3pt !important;
         color: #0f172a !important;
@@ -2079,14 +2272,14 @@
     }
 
     .crono-subheading {
-        font-size: 11pt !important;
+        font-size: 11.5pt !important;
         font-weight: 600 !important;
         color: #2563eb !important;
         margin: 0 0 2pt 0 !important;
     }
 
     .crono-contact {
-        font-size: 9pt !important;
+        font-size: 10pt !important;
         color: #475569 !important;
         gap: 8pt !important;
         margin-top: 2pt !important;
@@ -2112,14 +2305,14 @@
     }
 
     .crono-section-title {
-        font-size: 10.5pt !important;
+        font-size: 11.5pt !important;
         font-weight: 700 !important;
         color: #0f172a !important;
     }
 
     .crono-summary {
-        font-size: 9.5pt !important;
-        line-height: 1.35 !important;
+        font-size: 10.5pt !important;
+        line-height: 1.38 !important;
         color: #334155 !important;
         margin: 0 !important;
         text-align: justify !important;
@@ -2148,13 +2341,13 @@
     }
 
     .crono-entry-role {
-        font-size: 9.5pt !important;
+        font-size: 10.5pt !important;
         font-weight: 700 !important;
         color: #0f172a !important;
     }
 
     .crono-entry-company {
-        font-size: 9pt !important;
+        font-size: 10pt !important;
         font-weight: 600 !important;
         color: #475569 !important;
     }
@@ -2164,7 +2357,7 @@
         border-radius: 3pt !important;
         background-color: #f1f5f9 !important;
         border: 0.5pt solid #cbd5e1 !important;
-        font-size: 8.5pt !important;
+        font-size: 9.5pt !important;
         font-weight: 600 !important;
         color: #1e293b !important;
     }
@@ -2175,8 +2368,8 @@
     }
 
     .crono-bullets li {
-        font-size: 9pt !important;
-        line-height: 1.32 !important;
+        font-size: 10.5pt !important;
+        line-height: 1.36 !important;
         color: #334155 !important;
         margin-bottom: 1.5pt !important;
         text-align: justify !important;
@@ -2192,7 +2385,7 @@
         border: 0.5pt solid #cbd5e1 !important;
         background-color: #f8fafc !important;
         border-radius: 10pt !important;
-        font-size: 8.5pt !important;
+        font-size: 9.5pt !important;
         font-weight: 500 !important;
         color: #1e293b !important;
     }
@@ -2222,7 +2415,7 @@
     }
 
     .funcional-name {
-        font-size: 19pt !important;
+        font-size: 20pt !important;
         font-weight: 800 !important;
         letter-spacing: -0.3pt !important;
         color: #0f172a !important;
@@ -2231,14 +2424,14 @@
     }
 
     .funcional-subheading {
-        font-size: 11pt !important;
+        font-size: 11.5pt !important;
         font-weight: 600 !important;
         color: #0284c7 !important;
         margin: 0 0 2pt 0 !important;
     }
 
     .funcional-contact-bar {
-        font-size: 9pt !important;
+        font-size: 10pt !important;
         color: #475569 !important;
         gap: 8pt !important;
         margin-top: 2pt !important;
@@ -2257,7 +2450,7 @@
     }
 
     .funcional-section-title {
-        font-size: 10.5pt !important;
+        font-size: 11.5pt !important;
         font-weight: 700 !important;
         color: #0f172a !important;
         border-left: 2.5pt solid #0284c7 !important;
@@ -2265,8 +2458,8 @@
     }
 
     .funcional-summary {
-        font-size: 9.5pt !important;
-        line-height: 1.35 !important;
+        font-size: 10.5pt !important;
+        line-height: 1.38 !important;
         color: #334155 !important;
         margin: 0 !important;
         text-align: justify !important;
@@ -2282,7 +2475,7 @@
         border: 0.5pt solid #bae6fd !important;
         background-color: #f0f9ff !important;
         border-radius: 3pt !important;
-        font-size: 8.5pt !important;
+        font-size: 9.5pt !important;
         font-weight: 600 !important;
         color: #0369a1 !important;
     }
@@ -2298,13 +2491,13 @@
     }
 
     .funcional-entry-role {
-        font-size: 9.5pt !important;
+        font-size: 10.5pt !important;
         font-weight: 700 !important;
         color: #0f172a !important;
     }
 
     .funcional-entry-company {
-        font-size: 9pt !important;
+        font-size: 10pt !important;
         font-weight: 600 !important;
         color: #475569 !important;
     }
@@ -2314,7 +2507,7 @@
         border-radius: 3pt !important;
         background-color: #f8fafc !important;
         border: 0.5pt solid #cbd5e1 !important;
-        font-size: 8.5pt !important;
+        font-size: 9.5pt !important;
         font-weight: 600 !important;
         color: #334155 !important;
     }
@@ -2325,8 +2518,8 @@
     }
 
     .funcional-bullets li {
-        font-size: 9pt !important;
-        line-height: 1.32 !important;
+        font-size: 10.5pt !important;
+        line-height: 1.36 !important;
         color: #334155 !important;
         margin-bottom: 1.5pt !important;
         text-align: justify !important;
@@ -2337,7 +2530,7 @@
     }
 
     .funcional-edu-item {
-        font-size: 9pt !important;
+        font-size: 10.5pt !important;
     }
 
     .funcional-edu-degree {
@@ -2347,13 +2540,13 @@
 
     .funcional-edu-school {
         color: #475569 !important;
-        font-size: 8.5pt !important;
+        font-size: 9.5pt !important;
     }
 
     .funcional-edu-date {
         font-style: italic !important;
         color: #64748b !important;
-        font-size: 8.5pt !important;
+        font-size: 9.5pt !important;
     }
 }
 

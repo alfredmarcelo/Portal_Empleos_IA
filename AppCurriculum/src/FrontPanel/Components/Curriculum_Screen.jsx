@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useLayoutEffect } from "react";
 import "./Styles/Curriculum_Styles.css";
 import { useAuth } from "../AuthContext";
 import { IoDocumentTextOutline, IoPersonOutline, IoMailOutline, IoCallOutline, IoLocationOutline, IoBriefcaseOutline, IoSchoolOutline, IoSparklesOutline, IoStarOutline, IoStar, IoLanguageOutline, IoRibbonOutline, IoCodeSlashOutline, IoLinkOutline } from "react-icons/io5";
@@ -75,7 +75,973 @@ function ordenarCronologicoInverso(lista) {
     });
 }
 
-export default function Curriculum_screen({ onNavigate = null, onCloseSection = null }) {
+function normalizarCvRecibido(raw, fallbackId) {
+    const base = generarCvVacio();
+    if (!raw || typeof raw !== "object") return base;
+    const d = raw.datos && typeof raw.datos === "object" ? raw.datos : {};
+    const enlaces = d.enlaces && typeof d.enlaces === "object" ? d.enlaces : {};
+    const exp = Array.isArray(d.experiencia)
+        ? d.experiencia.map((e) => ({
+            puesto: String(e?.puesto || "").trim(),
+            empresa: String(e?.empresa || "").trim(),
+            periodo: String(e?.periodo || "").trim(),
+            descripcion: String(e?.descripcion || "").trim(),
+        })).filter((e) => e.puesto || e.empresa || e.descripcion || e.periodo)
+        : [];
+    const edu = Array.isArray(d.educacion)
+        ? d.educacion.map((ed) => ({
+            titulo: String(ed?.titulo || "").trim(),
+            institucion: String(ed?.institucion || "").trim(),
+            periodo: String(ed?.periodo || "").trim(),
+        })).filter((ed) => ed.titulo || ed.institucion || ed.periodo)
+        : [];
+    const certs = Array.isArray(d.certificaciones)
+        ? d.certificaciones.map((c) => ({
+            titulo: String(c?.titulo || c?.nombre || "").trim(),
+            institucion: String(c?.institucion || c?.emisor || "").trim(),
+            periodo: String(c?.periodo || "").trim(),
+        })).filter((c) => c.titulo || c.institucion)
+        : [];
+    const idiomas = Array.isArray(d.idiomas)
+        ? d.idiomas.map((i) => (typeof i === "string"
+            ? { idioma: i.trim(), nivel: "" }
+            : { idioma: String(i?.idioma || i?.nombre || "").trim(), nivel: String(i?.nivel || "").trim() }
+        )).filter((i) => i.idioma)
+        : [];
+    const proyectos = Array.isArray(d.proyectos)
+        ? d.proyectos.map((p) => ({
+            nombre: String(p?.nombre || p?.titulo || "").trim(),
+            rol: String(p?.rol || p?.tecnologias || "").trim(),
+            periodo: String(p?.periodo || "").trim(),
+            descripcion: String(p?.descripcion || "").trim(),
+        })).filter((p) => p.nombre || p.descripcion)
+        : [];
+    const habilidades = Array.isArray(d.habilidades)
+        ? d.habilidades.map((h) => String(h || "").trim()).filter(Boolean)
+        : [];
+
+    return {
+        ...base,
+        ...raw,
+        id: raw.id || fallbackId || Date.now(),
+        nombre: String(raw.nombre || base.nombre).trim(),
+        profesion: String(raw.profesion || d.profesionTitulo || "Profesional").trim(),
+        fecha: raw.fecha || base.fecha,
+        principal: Boolean(raw.principal),
+        formato: raw.formato || "harvard",
+        datos: {
+            nombreCompleto: String(d.nombreCompleto || "").trim(),
+            profesionTitulo: String(d.profesionTitulo || "").trim(),
+            email: String(d.email || "").trim(),
+            telefono: String(d.telefono || "").trim(),
+            ubicacion: String(d.ubicacion || "").trim(),
+            resumen: String(d.resumen || "").trim(),
+            habilidades,
+            experiencia: exp.length > 0 ? exp : [{ puesto: "", empresa: "", periodo: "", descripcion: "" }],
+            educacion: edu.length > 0 ? edu : [{ titulo: "", institucion: "", periodo: "" }],
+            certificaciones: certs,
+            idiomas,
+            proyectos,
+            enlaces: {
+                linkedin: String(enlaces.linkedin || "").trim(),
+                github: String(enlaces.github || "").trim(),
+                portafolio: String(enlaces.portafolio || "").trim(),
+            },
+        },
+    };
+}
+
+function dividirBulletsEntrada(descripcion) {
+    const bullets = descripcion
+        ? String(descripcion)
+            .split("\n")
+            .map((l) => l.replace(/^[•\-\*]\s*/, "").trim())
+            .filter(Boolean)
+        : [];
+    if (bullets.length <= 4) {
+        return { headBullets: bullets, extraChunks: [] };
+    }
+    const extraChunks = [];
+    for (let idx = 3; idx < bullets.length; idx += 3) {
+        extraChunks.push(bullets.slice(idx, idx + 3));
+    }
+    return { headBullets: bullets.slice(0, 3), extraChunks };
+}
+
+function construirCssExportacion(formato) {
+    const isCrono = formato === "cronologico";
+    const isFuncional = formato === "funcional";
+    const sheetPrintRules = `
+@page {
+    size: letter portrait;
+    margin: 12mm 14mm;
+}
+*, *::before, *::after {
+    box-sizing: border-box;
+}
+.cv-sheet-wrapper {
+    display: block;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+}
+.cv-sheet-wrapper:not(:last-child) {
+    page-break-after: always;
+    break-after: page;
+}
+.cv-sheet {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    min-height: 0 !important;
+    height: auto !important;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    box-shadow: none;
+    background: #ffffff;
+}
+.cv-sheet-content {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    width: 100%;
+}
+.cv-block { width: 100%; }
+.cv-block-header { margin-bottom: 8pt; }
+.cv-block-section { margin-top: 8pt; }
+.cv-block-cont { margin-top: 0; }
+.cv-sheet-content > .cv-block:first-child { margin-top: 0; }
+.cv-sheet-page-label { display: none !important; }
+`;
+
+    if (isCrono) {
+        return `${sheetPrintRules}
+html, body {
+    margin: 0;
+    padding: 0;
+    background: #ffffff;
+    color: #0f172a;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+}
+.cronologico-doc { width: 100%; max-width: 100%; margin: 0 auto; padding: 0; }
+.crono-header { border-bottom: 1.5pt solid #cbd5e1; padding-bottom: 6pt; margin-bottom: 4pt; }
+.crono-name { font-size: 20pt; font-weight: 800; letter-spacing: -0.3pt; color: #0f172a; margin: 0 0 2pt 0; line-height: 1.15; }
+.crono-subheading { font-size: 11.5pt; font-weight: 600; color: #2563eb; margin: 0 0 3pt 0; }
+.crono-contact { display: flex; flex-wrap: wrap; align-items: center; gap: 8pt; font-size: 10pt; color: #475569; margin-top: 3pt; }
+.crono-contact-item { display: inline-flex; align-items: center; gap: 3pt; color: #475569; }
+.crono-section { margin: 0; }
+.crono-section-header { display: flex; align-items: center; gap: 5pt; border-bottom: 1pt solid #cbd5e1; padding-bottom: 2pt; margin-bottom: 5pt; }
+.crono-section-bar { width: 3pt; height: 11pt; background-color: #2563eb; border-radius: 1pt; display: inline-block; }
+.crono-section-title { font-size: 11.5pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5pt; color: #0f172a; margin: 0; }
+.crono-summary { font-size: 10.5pt; line-height: 1.38; color: #334155; margin: 0; text-align: justify; }
+.crono-timeline { padding-left: 11pt; border-left: 1.5pt solid #cbd5e1; margin-left: 3pt; display: flex; flex-direction: column; gap: 0; }
+.crono-entry { page-break-inside: avoid; break-inside: avoid; position: relative; padding-bottom: 6pt; }
+.crono-entry::before { content: ""; position: absolute; left: -15.5pt; top: 3.5pt; width: 6pt; height: 6pt; border-radius: 50%; background-color: #2563eb; border: 1pt solid #ffffff; }
+.crono-entry.crono-entry-cont::before { display: none; }
+.crono-entry-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 6pt; }
+.crono-entry-titles { display: flex; flex-direction: column; gap: 1pt; }
+.crono-entry-role { font-size: 10.5pt; font-weight: 700; color: #0f172a; }
+.crono-entry-company { font-size: 10pt; font-weight: 600; color: #475569; }
+.crono-date-badge { padding: 1.5pt 6pt; border-radius: 3pt; background-color: #f1f5f9; border: 0.5pt solid #cbd5e1; font-size: 9.5pt; font-weight: 600; color: #1e293b; white-space: nowrap; }
+.crono-bullets { margin: 2pt 0 0 0; padding-left: 13pt; list-style-type: disc; }
+.crono-bullets li { font-size: 10.5pt; line-height: 1.36; color: #334155; margin-bottom: 2pt; text-align: justify; }
+.crono-skills-container { display: flex; flex-wrap: wrap; gap: 4pt; margin-top: 2pt; }
+.crono-skill-pill { padding: 2pt 7pt; border: 0.5pt solid #cbd5e1; background-color: #f8fafc; border-radius: 10pt; font-size: 9.5pt; font-weight: 500; color: #1e293b; }
+`;
+    }
+
+    if (isFuncional) {
+        return `${sheetPrintRules}
+html, body {
+    margin: 0;
+    padding: 0;
+    background: #ffffff;
+    color: #0f172a;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+}
+.funcional-doc { width: 100%; max-width: 100%; margin: 0 auto; padding: 0; }
+.funcional-header { border-bottom: 2pt solid #0284c7; padding-bottom: 6pt; margin-bottom: 4pt; }
+.funcional-name { font-size: 20pt; font-weight: 800; letter-spacing: -0.3pt; color: #0f172a; margin: 0 0 2pt 0; line-height: 1.15; }
+.funcional-subheading { font-size: 11.5pt; font-weight: 600; color: #0284c7; margin: 0 0 3pt 0; }
+.funcional-contact-bar { display: flex; flex-wrap: wrap; gap: 8pt; font-size: 10pt; color: #475569; margin-top: 2pt; }
+.funcional-contact-item { display: inline-flex; align-items: center; gap: 3pt; }
+.funcional-section { margin: 0; }
+.funcional-section-header { border-bottom: 1pt solid #cbd5e1; padding-bottom: 2pt; margin-bottom: 5pt; }
+.funcional-section-title { font-size: 11.5pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5pt; color: #0f172a; border-left: 2.5pt solid #0284c7; padding-left: 5pt; margin: 0; }
+.funcional-summary { font-size: 10.5pt; line-height: 1.38; color: #334155; margin: 0; text-align: justify; }
+.funcional-skills-grid { display: flex; flex-wrap: wrap; gap: 4pt; margin-top: 2pt; }
+.funcional-skill-card { display: inline-flex; align-items: center; gap: 3pt; padding: 2pt 7pt; background-color: #f0f9ff; border: 0.5pt solid #bae6fd; border-radius: 3pt; font-size: 9.5pt; font-weight: 600; color: #0369a1; }
+.funcional-skill-bullet { color: #0284c7; font-size: 6.5pt; }
+.funcional-experience-list { display: flex; flex-direction: column; gap: 5pt; }
+.funcional-entry { page-break-inside: avoid; break-inside: avoid; padding-bottom: 6pt; }
+.funcional-entry-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 6pt; }
+.funcional-entry-title-wrap { display: flex; flex-direction: column; gap: 1pt; }
+.funcional-entry-role { font-size: 10.5pt; font-weight: 700; color: #0f172a; }
+.funcional-entry-company { font-size: 10pt; font-weight: 600; color: #475569; }
+.funcional-date { padding: 1.5pt 6pt; border-radius: 3pt; background-color: #f8fafc; border: 0.5pt solid #cbd5e1; font-size: 9.5pt; font-weight: 600; color: #334155; white-space: nowrap; }
+.funcional-bullets { margin: 2pt 0 0 0; padding-left: 13pt; list-style-type: disc; }
+.funcional-bullets li { font-size: 10.5pt; line-height: 1.36; color: #334155; margin-bottom: 2pt; text-align: justify; }
+.funcional-edu-grid { display: flex; flex-direction: column; gap: 4pt; }
+.funcional-edu-item { display: flex; justify-content: space-between; align-items: baseline; font-size: 10.5pt; padding-bottom: 4pt; }
+.funcional-edu-degree { font-weight: 700; color: #0f172a; }
+.funcional-edu-school { color: #475569; font-size: 9.5pt; margin-left: 4pt; }
+.funcional-edu-date { font-style: italic; color: #64748b; font-size: 9.5pt; }
+`;
+    }
+
+    return `${sheetPrintRules}
+html, body {
+    margin: 0;
+    padding: 0;
+    background: #ffffff;
+    color: #000000;
+    font-family: "Times New Roman", Times, "Georgia", Garamond, serif;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+}
+.harvard-doc { width: 100%; max-width: 100%; margin: 0 auto; padding: 0; font-family: "Times New Roman", Times, "Georgia", Garamond, serif; }
+.harvard-header { text-align: center; margin-bottom: 4pt; }
+.harvard-name { font-family: "Times New Roman", Times, "Georgia", Garamond, serif; font-size: 20pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6pt; color: #000000; margin: 0 0 3pt 0; line-height: 1.15; }
+.harvard-subheading { font-size: 11.5pt; font-style: italic; color: #222222; margin-bottom: 3pt; line-height: 1.25; }
+.harvard-contact { font-size: 10pt; color: #000000; display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 4pt; line-height: 1.3; margin: 0; }
+.harvard-sep { font-weight: bold; color: #000000; margin: 0 2pt; }
+.harvard-section { margin: 0; }
+.harvard-section-title { font-family: "Times New Roman", Times, "Georgia", Garamond, serif; font-size: 11.5pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6pt; color: #000000; border-bottom: 1pt solid #000000; padding-bottom: 1.5pt; margin: 0 0 4pt 0; }
+.harvard-summary { font-size: 10.5pt; line-height: 1.38; color: #000000; margin: 2pt 0 0 0; text-align: justify; }
+.harvard-entry { margin-bottom: 5pt; page-break-inside: avoid; break-inside: avoid; }
+.harvard-entry-row { display: flex; justify-content: space-between; align-items: baseline; font-size: 10.5pt; line-height: 1.34; width: 100%; }
+.harvard-org { font-weight: 700; color: #000000; }
+.harvard-loc { font-weight: 700; color: #000000; text-align: right; white-space: nowrap; }
+.harvard-sub { font-style: italic; color: #000000; }
+.harvard-date { font-style: italic; color: #000000; text-align: right; white-space: nowrap; }
+.harvard-bullets { margin: 2pt 0 0 0; padding-left: 14pt; list-style-type: disc; }
+.harvard-bullets li { font-size: 10.5pt; line-height: 1.36; color: #000000; margin-bottom: 2pt; text-align: justify; }
+.harvard-skills-block { margin-top: 2.5pt; }
+.harvard-skill-line { font-size: 10.5pt; line-height: 1.36; color: #000000; margin: 0; }
+.harvard-bold { font-weight: 700; color: #000000; }
+`;
+}
+
+function construirBloquesCv({ formato, datos, listaEnlaces, tieneProyectos, tieneCertificaciones, tieneIdiomas }) {
+    const expValida = (Array.isArray(datos.experiencia) ? datos.experiencia : []).filter((e) => e?.puesto || e?.empresa);
+    const eduValida = (Array.isArray(datos.educacion) ? datos.educacion : []).filter((e) => e?.titulo || e?.institucion);
+    const projValidos = (Array.isArray(datos.proyectos) ? datos.proyectos : []).filter((p) => p?.nombre || p?.descripcion);
+    const certValidas = (Array.isArray(datos.certificaciones) ? datos.certificaciones : []).filter((c) => c?.titulo || c?.institucion);
+    const idiomasValidos = (Array.isArray(datos.idiomas) ? datos.idiomas : []).filter((l) => l?.idioma);
+    const habilidades = Array.isArray(datos.habilidades) ? datos.habilidades : [];
+
+    if (formato === "cronologico") {
+        const bloques = [
+            {
+                id: "crono-hdr",
+                blockKind: "header",
+                node: (
+                    <header className="crono-header">
+                        <h1 className="crono-name">{datos.nombreCompleto || "NOMBRE COMPLETO"}</h1>
+                        {datos.profesionTitulo && <div className="crono-subheading">{datos.profesionTitulo}</div>}
+                        <div className="crono-contact">
+                            {datos.email && (
+                                <span className="crono-contact-item"><IoMailOutline size={14} /><span>{datos.email}</span></span>
+                            )}
+                            {datos.telefono && (
+                                <span className="crono-contact-item"><IoCallOutline size={14} /><span>{datos.telefono}</span></span>
+                            )}
+                            {datos.ubicacion && (
+                                <span className="crono-contact-item"><IoLocationOutline size={14} /><span>{datos.ubicacion}</span></span>
+                            )}
+                            {listaEnlaces.map((url, li) => (
+                                <span className="crono-contact-item" key={li}><IoLinkOutline size={14} /><span>{url}</span></span>
+                            ))}
+                        </div>
+                    </header>
+                ),
+            },
+        ];
+
+        if (datos.resumen) {
+            bloques.push({
+                id: "crono-resumen",
+                blockKind: "section",
+                node: (
+                    <section className="crono-section">
+                        <div className="crono-section-header">
+                            <span className="crono-section-bar"></span>
+                            <h2 className="crono-section-title">Perfil Profesional</h2>
+                        </div>
+                        <p className="crono-summary">{datos.resumen}</p>
+                    </section>
+                ),
+            });
+        }
+
+        if (expValida.length > 0) {
+            ordenarCronologicoInverso(expValida).forEach((exp, i) => {
+                const { headBullets, extraChunks } = dividirBulletsEntrada(exp.descripcion);
+                bloques.push({
+                    id: `crono-exp-${i}`,
+                    blockKind: i === 0 ? "section" : "cont",
+                    node: (
+                        <section className="crono-section">
+                            {i === 0 && (
+                                <div className="crono-section-header">
+                                    <span className="crono-section-bar"></span>
+                                    <h2 className="crono-section-title">Experiencia Laboral</h2>
+                                </div>
+                            )}
+                            <div className="crono-timeline">
+                                <div className="crono-entry">
+                                    <div className="crono-entry-header">
+                                        <div className="crono-entry-titles">
+                                            <span className="crono-entry-role">{exp.puesto || "Cargo"}</span>
+                                            <span className="crono-entry-company">
+                                                {exp.empresa || "Empresa"}
+                                                {datos.ubicacion && <span> • {datos.ubicacion}</span>}
+                                            </span>
+                                        </div>
+                                        {exp.periodo && <span className="crono-date-badge">{exp.periodo}</span>}
+                                    </div>
+                                    {headBullets.length > 0 && (
+                                        <ul className="crono-bullets">
+                                            {headBullets.map((b, bi) => <li key={bi}>{b}</li>)}
+                                        </ul>
+                                    )}
+                                </div>
+                            </div>
+                        </section>
+                    ),
+                });
+                extraChunks.forEach((chunk, ci) => {
+                    bloques.push({
+                        id: `crono-exp-${i}-cont-${ci}`,
+                        blockKind: "cont",
+                        node: (
+                            <section className="crono-section">
+                                <div className="crono-timeline">
+                                    <div className="crono-entry crono-entry-cont">
+                                        <ul className="crono-bullets">
+                                            {chunk.map((b, bi) => <li key={bi}>{b}</li>)}
+                                        </ul>
+                                    </div>
+                                </div>
+                            </section>
+                        ),
+                    });
+                });
+            });
+        }
+
+        if (eduValida.length > 0) {
+            ordenarCronologicoInverso(eduValida).forEach((edu, i) => {
+                bloques.push({
+                    id: `crono-edu-${i}`,
+                    blockKind: i === 0 ? "section" : "cont",
+                    node: (
+                        <section className="crono-section">
+                            {i === 0 && (
+                                <div className="crono-section-header">
+                                    <span className="crono-section-bar"></span>
+                                    <h2 className="crono-section-title">Educación</h2>
+                                </div>
+                            )}
+                            <div className="crono-timeline">
+                                <div className="crono-entry">
+                                    <div className="crono-entry-header">
+                                        <div className="crono-entry-titles">
+                                            <span className="crono-entry-role">{edu.titulo || "Título / Grado"}</span>
+                                            <span className="crono-entry-company">{edu.institucion || "Institución"}</span>
+                                        </div>
+                                        {edu.periodo && <span className="crono-date-badge">{edu.periodo}</span>}
+                                    </div>
+                                </div>
+                            </div>
+                        </section>
+                    ),
+                });
+            });
+        }
+
+        if (habilidades.length > 0) {
+            bloques.push({
+                id: "crono-hab",
+                blockKind: "section",
+                node: (
+                    <section className="crono-section">
+                        <div className="crono-section-header">
+                            <span className="crono-section-bar"></span>
+                            <h2 className="crono-section-title">Habilidades y Tecnologías</h2>
+                        </div>
+                        <div className="crono-skills-container">
+                            {habilidades.map((hab, hi) => <span className="crono-skill-pill" key={hi}>{hab}</span>)}
+                        </div>
+                    </section>
+                ),
+            });
+        }
+
+        if (tieneProyectos && projValidos.length > 0) {
+            projValidos.forEach((proj, pi) => {
+                const { headBullets, extraChunks } = dividirBulletsEntrada(proj.descripcion);
+                bloques.push({
+                    id: `crono-proj-${pi}`,
+                    blockKind: pi === 0 ? "section" : "cont",
+                    node: (
+                        <section className="crono-section">
+                            {pi === 0 && (
+                                <div className="crono-section-header">
+                                    <span className="crono-section-bar"></span>
+                                    <h2 className="crono-section-title">Proyectos Destacados</h2>
+                                </div>
+                            )}
+                            <div className="crono-timeline">
+                                <div className="crono-entry">
+                                    <div className="crono-entry-header">
+                                        <div className="crono-entry-titles">
+                                            <span className="crono-entry-role">{proj.nombre || "Proyecto"}</span>
+                                            {proj.rol && <span className="crono-entry-company">{proj.rol}</span>}
+                                        </div>
+                                        {proj.periodo && <span className="crono-date-badge">{proj.periodo}</span>}
+                                    </div>
+                                    {headBullets.length > 0 && (
+                                        <ul className="crono-bullets">
+                                            {headBullets.map((b, bi) => <li key={bi}>{b}</li>)}
+                                        </ul>
+                                    )}
+                                </div>
+                            </div>
+                        </section>
+                    ),
+                });
+                extraChunks.forEach((chunk, ci) => {
+                    bloques.push({
+                        id: `crono-proj-${pi}-cont-${ci}`,
+                        blockKind: "cont",
+                        node: (
+                            <section className="crono-section">
+                                <div className="crono-timeline">
+                                    <div className="crono-entry crono-entry-cont">
+                                        <ul className="crono-bullets">
+                                            {chunk.map((b, bi) => <li key={bi}>{b}</li>)}
+                                        </ul>
+                                    </div>
+                                </div>
+                            </section>
+                        ),
+                    });
+                });
+            });
+        }
+
+        if (tieneCertificaciones && certValidas.length > 0) {
+            certValidas.forEach((cert, ci) => {
+                bloques.push({
+                    id: `crono-cert-${ci}`,
+                    blockKind: ci === 0 ? "section" : "cont",
+                    node: (
+                        <section className="crono-section">
+                            {ci === 0 && (
+                                <div className="crono-section-header">
+                                    <span className="crono-section-bar"></span>
+                                    <h2 className="crono-section-title">Certificaciones y Cursos</h2>
+                                </div>
+                            )}
+                            <div className="crono-timeline">
+                                <div className="crono-entry">
+                                    <div className="crono-entry-header">
+                                        <div className="crono-entry-titles">
+                                            <span className="crono-entry-role">{cert.titulo || "Certificación"}</span>
+                                            {cert.institucion && <span className="crono-entry-company">{cert.institucion}</span>}
+                                        </div>
+                                        {cert.periodo && <span className="crono-date-badge">{cert.periodo}</span>}
+                                    </div>
+                                </div>
+                            </div>
+                        </section>
+                    ),
+                });
+            });
+        }
+
+        if (tieneIdiomas && idiomasValidos.length > 0) {
+            bloques.push({
+                id: "crono-idiomas",
+                blockKind: "section",
+                node: (
+                    <section className="crono-section">
+                        <div className="crono-section-header">
+                            <span className="crono-section-bar"></span>
+                            <h2 className="crono-section-title">Idiomas</h2>
+                        </div>
+                        <div className="crono-skills-container">
+                            {idiomasValidos.map((idi, li) => (
+                                <span className="crono-skill-pill" key={li}>
+                                    {idi.idioma}{idi.nivel ? ` — ${idi.nivel}` : ""}
+                                </span>
+                            ))}
+                        </div>
+                    </section>
+                ),
+            });
+        }
+
+        return { docClass: "cronologico-doc", bloques };
+    }
+
+    if (formato === "funcional") {
+        const bloques = [
+            {
+                id: "func-hdr",
+                blockKind: "header",
+                node: (
+                    <header className="funcional-header">
+                        <div className="funcional-header-main">
+                            <h1 className="funcional-name">{datos.nombreCompleto || "NOMBRE COMPLETO"}</h1>
+                            {datos.profesionTitulo && <div className="funcional-subheading">{datos.profesionTitulo}</div>}
+                        </div>
+                        <div className="funcional-contact-bar">
+                            {datos.email && (
+                                <span className="funcional-contact-item"><IoMailOutline size={14} /><span>{datos.email}</span></span>
+                            )}
+                            {datos.telefono && (
+                                <span className="funcional-contact-item"><IoCallOutline size={14} /><span>{datos.telefono}</span></span>
+                            )}
+                            {datos.ubicacion && (
+                                <span className="funcional-contact-item"><IoLocationOutline size={14} /><span>{datos.ubicacion}</span></span>
+                            )}
+                            {listaEnlaces.map((url, li) => (
+                                <span className="funcional-contact-item" key={li}><IoLinkOutline size={14} /><span>{url}</span></span>
+                            ))}
+                        </div>
+                    </header>
+                ),
+            },
+        ];
+
+        if (datos.resumen) {
+            bloques.push({
+                id: "func-resumen",
+                blockKind: "section",
+                node: (
+                    <section className="funcional-section">
+                        <div className="funcional-section-header">
+                            <h2 className="funcional-section-title">Perfil y Enfoque Profesional</h2>
+                        </div>
+                        <p className="funcional-summary">{datos.resumen}</p>
+                    </section>
+                ),
+            });
+        }
+
+        if (habilidades.length > 0) {
+            bloques.push({
+                id: "func-hab",
+                blockKind: "section",
+                node: (
+                    <section className="funcional-section">
+                        <div className="funcional-section-header">
+                            <h2 className="funcional-section-title">Competencias Clave y Especialidades</h2>
+                        </div>
+                        <div className="funcional-skills-grid">
+                            {habilidades.map((hab, idx) => (
+                                <div className="funcional-skill-card" key={idx}>
+                                    <span className="funcional-skill-bullet">◆</span>
+                                    <span className="funcional-skill-text">{hab}</span>
+                                </div>
+                            ))}
+                        </div>
+                    </section>
+                ),
+            });
+        }
+
+        if (expValida.length > 0) {
+            expValida.forEach((exp, i) => {
+                const { headBullets, extraChunks } = dividirBulletsEntrada(exp.descripcion);
+                bloques.push({
+                    id: `func-exp-${i}`,
+                    blockKind: i === 0 ? "section" : "cont",
+                    node: (
+                        <section className="funcional-section">
+                            {i === 0 && (
+                                <div className="funcional-section-header">
+                                    <h2 className="funcional-section-title">Experiencia y Logros Funcionales</h2>
+                                </div>
+                            )}
+                            <div className="funcional-entry">
+                                <div className="funcional-entry-header">
+                                    <div className="funcional-entry-title-wrap">
+                                        <span className="funcional-entry-role">{exp.puesto || "Cargo"}</span>
+                                        <span className="funcional-entry-company">
+                                            {exp.empresa || "Empresa"}
+                                            {datos.ubicacion && <span> — {datos.ubicacion}</span>}
+                                        </span>
+                                    </div>
+                                    {exp.periodo && <span className="funcional-date">{exp.periodo}</span>}
+                                </div>
+                                {headBullets.length > 0 && (
+                                    <ul className="funcional-bullets">
+                                        {headBullets.map((b, bi) => <li key={bi}>{b}</li>)}
+                                    </ul>
+                                )}
+                            </div>
+                        </section>
+                    ),
+                });
+                extraChunks.forEach((chunk, ci) => {
+                    bloques.push({
+                        id: `func-exp-${i}-cont-${ci}`,
+                        blockKind: "cont",
+                        node: (
+                            <section className="funcional-section">
+                                <div className="funcional-entry">
+                                    <ul className="funcional-bullets">
+                                        {chunk.map((b, bi) => <li key={bi}>{b}</li>)}
+                                    </ul>
+                                </div>
+                            </section>
+                        ),
+                    });
+                });
+            });
+        }
+
+        if (eduValida.length > 0) {
+            eduValida.forEach((edu, i) => {
+                bloques.push({
+                    id: `func-edu-${i}`,
+                    blockKind: i === 0 ? "section" : "cont",
+                    node: (
+                        <section className="funcional-section">
+                            {i === 0 && (
+                                <div className="funcional-section-header">
+                                    <h2 className="funcional-section-title">Educación y Credenciales</h2>
+                                </div>
+                            )}
+                            <div className="funcional-edu-item">
+                                <div className="funcional-edu-main">
+                                    <span className="funcional-edu-degree">{edu.titulo || "Título / Grado"}</span>
+                                    <span className="funcional-edu-school">{edu.institucion || "Institución"}</span>
+                                </div>
+                                {edu.periodo && <span className="funcional-edu-date">{edu.periodo}</span>}
+                            </div>
+                        </section>
+                    ),
+                });
+            });
+        }
+
+        if (tieneProyectos && projValidos.length > 0) {
+            projValidos.forEach((proj, pi) => {
+                const { headBullets, extraChunks } = dividirBulletsEntrada(proj.descripcion);
+                bloques.push({
+                    id: `func-proj-${pi}`,
+                    blockKind: pi === 0 ? "section" : "cont",
+                    node: (
+                        <section className="funcional-section">
+                            {pi === 0 && (
+                                <div className="funcional-section-header">
+                                    <h2 className="funcional-section-title">Proyectos Destacados</h2>
+                                </div>
+                            )}
+                            <div className="funcional-entry">
+                                <div className="funcional-entry-header">
+                                    <div className="funcional-entry-title-wrap">
+                                        <span className="funcional-entry-role">{proj.nombre || "Proyecto"}</span>
+                                        {proj.rol && <span className="funcional-entry-company">{proj.rol}</span>}
+                                    </div>
+                                    {proj.periodo && <span className="funcional-date">{proj.periodo}</span>}
+                                </div>
+                                {headBullets.length > 0 && (
+                                    <ul className="funcional-bullets">
+                                        {headBullets.map((b, bi) => <li key={bi}>{b}</li>)}
+                                    </ul>
+                                )}
+                            </div>
+                        </section>
+                    ),
+                });
+                extraChunks.forEach((chunk, ci) => {
+                    bloques.push({
+                        id: `func-proj-${pi}-cont-${ci}`,
+                        blockKind: "cont",
+                        node: (
+                            <section className="funcional-section">
+                                <div className="funcional-entry">
+                                    <ul className="funcional-bullets">
+                                        {chunk.map((b, bi) => <li key={bi}>{b}</li>)}
+                                    </ul>
+                                </div>
+                            </section>
+                        ),
+                    });
+                });
+            });
+        }
+
+        if (tieneCertificaciones && certValidas.length > 0) {
+            certValidas.forEach((cert, ci) => {
+                bloques.push({
+                    id: `func-cert-${ci}`,
+                    blockKind: ci === 0 ? "section" : "cont",
+                    node: (
+                        <section className="funcional-section">
+                            {ci === 0 && (
+                                <div className="funcional-section-header">
+                                    <h2 className="funcional-section-title">Certificaciones y Cursos</h2>
+                                </div>
+                            )}
+                            <div className="funcional-edu-item">
+                                <div className="funcional-edu-main">
+                                    <span className="funcional-edu-degree">{cert.titulo || "Certificación"}</span>
+                                    {cert.institucion && <span className="funcional-edu-school">{cert.institucion}</span>}
+                                </div>
+                                {cert.periodo && <span className="funcional-edu-date">{cert.periodo}</span>}
+                            </div>
+                        </section>
+                    ),
+                });
+            });
+        }
+
+        if (tieneIdiomas && idiomasValidos.length > 0) {
+            bloques.push({
+                id: "func-idiomas",
+                blockKind: "section",
+                node: (
+                    <section className="funcional-section">
+                        <div className="funcional-section-header">
+                            <h2 className="funcional-section-title">Idiomas</h2>
+                        </div>
+                        <div className="funcional-skills-grid">
+                            {idiomasValidos.map((idi, li) => (
+                                <div className="funcional-skill-card" key={li}>
+                                    <span className="funcional-skill-bullet">◆</span>
+                                    <span className="funcional-skill-text">
+                                        {idi.idioma}{idi.nivel ? ` (${idi.nivel})` : ""}
+                                    </span>
+                                </div>
+                            ))}
+                        </div>
+                    </section>
+                ),
+            });
+        }
+
+        return { docClass: "funcional-doc", bloques };
+    }
+
+    // Formato Harvard por defecto
+    const harvContactItems = [datos.ubicacion, datos.telefono, datos.email, ...listaEnlaces].filter(Boolean);
+    const bloques = [
+        {
+            id: "harv-hdr",
+            blockKind: "header",
+            node: (
+                <header className="harvard-header">
+                    <h1 className="harvard-name">{datos.nombreCompleto || "NOMBRE COMPLETO"}</h1>
+                    {datos.profesionTitulo && <div className="harvard-subheading">{datos.profesionTitulo}</div>}
+                    <div className="harvard-contact">
+                        {harvContactItems.map((item, idx) => (
+                            <React.Fragment key={idx}>
+                                <span>{item}</span>
+                                {idx < harvContactItems.length - 1 && <span className="harvard-sep">•</span>}
+                            </React.Fragment>
+                        ))}
+                    </div>
+                </header>
+            ),
+        },
+    ];
+
+    if (datos.resumen) {
+        bloques.push({
+            id: "harv-resumen",
+            blockKind: "section",
+            node: (
+                <section className="harvard-section">
+                    <h2 className="harvard-section-title">Resumen Profesional</h2>
+                    <p className="harvard-summary">{datos.resumen}</p>
+                </section>
+            ),
+        });
+    }
+
+    if (eduValida.length > 0) {
+        eduValida.forEach((edu, i) => {
+            bloques.push({
+                id: `harv-edu-${i}`,
+                blockKind: i === 0 ? "section" : "cont",
+                node: (
+                    <section className="harvard-section">
+                        {i === 0 && <h2 className="harvard-section-title">Educación</h2>}
+                        <div className="harvard-entry">
+                            <div className="harvard-entry-row">
+                                <span className="harvard-org">{edu.institucion || "Institución"}</span>
+                                <span className="harvard-loc">{datos.ubicacion || ""}</span>
+                            </div>
+                            <div className="harvard-entry-row">
+                                <span className="harvard-sub">{edu.titulo || "Título / Grado"}</span>
+                                <span className="harvard-date">{edu.periodo || ""}</span>
+                            </div>
+                        </div>
+                    </section>
+                ),
+            });
+        });
+    }
+
+    if (expValida.length > 0) {
+        expValida.forEach((exp, i) => {
+            const { headBullets, extraChunks } = dividirBulletsEntrada(exp.descripcion);
+            bloques.push({
+                id: `harv-exp-${i}`,
+                blockKind: i === 0 ? "section" : "cont",
+                node: (
+                    <section className="harvard-section">
+                        {i === 0 && <h2 className="harvard-section-title">Experiencia Laboral</h2>}
+                        <div className="harvard-entry">
+                            <div className="harvard-entry-row">
+                                <span className="harvard-org">{exp.empresa || "Empresa"}</span>
+                                <span className="harvard-loc">{datos.ubicacion || ""}</span>
+                            </div>
+                            <div className="harvard-entry-row">
+                                <span className="harvard-sub">{exp.puesto || "Cargo"}</span>
+                                <span className="harvard-date">{exp.periodo || ""}</span>
+                            </div>
+                            {headBullets.length > 0 && (
+                                <ul className="harvard-bullets">
+                                    {headBullets.map((b, bi) => <li key={bi}>{b}</li>)}
+                                </ul>
+                            )}
+                        </div>
+                    </section>
+                ),
+            });
+            extraChunks.forEach((chunk, ci) => {
+                bloques.push({
+                    id: `harv-exp-${i}-cont-${ci}`,
+                    blockKind: "cont",
+                    node: (
+                        <section className="harvard-section">
+                            <div className="harvard-entry">
+                                <ul className="harvard-bullets">
+                                    {chunk.map((b, bi) => <li key={bi}>{b}</li>)}
+                                </ul>
+                            </div>
+                        </section>
+                    ),
+                });
+            });
+        });
+    }
+
+    if (habilidades.length > 0 || (tieneIdiomas && idiomasValidos.length > 0)) {
+        bloques.push({
+            id: "harv-hab",
+            blockKind: "section",
+            node: (
+                <section className="harvard-section">
+                    <h2 className="harvard-section-title">Habilidades e Información Adicional</h2>
+                    <div className="harvard-skills-block">
+                        {habilidades.length > 0 && (
+                            <p className="harvard-skill-line">
+                                <span className="harvard-bold">Habilidades Técnicas: </span>
+                                <span className="harvard-regular">{habilidades.join(", ")}</span>
+                            </p>
+                        )}
+                        {tieneIdiomas && idiomasValidos.length > 0 && (
+                            <p className="harvard-skill-line">
+                                <span className="harvard-bold">Idiomas: </span>
+                                <span className="harvard-regular">
+                                    {idiomasValidos.map((l) => `${l.idioma}${l.nivel ? ` (${l.nivel})` : ""}`).join(", ")}
+                                </span>
+                            </p>
+                        )}
+                    </div>
+                </section>
+            ),
+        });
+    }
+
+    if (tieneProyectos && projValidos.length > 0) {
+        projValidos.forEach((proj, pi) => {
+            const { headBullets, extraChunks } = dividirBulletsEntrada(proj.descripcion);
+            bloques.push({
+                id: `harv-proj-${pi}`,
+                blockKind: pi === 0 ? "section" : "cont",
+                node: (
+                    <section className="harvard-section">
+                        {pi === 0 && <h2 className="harvard-section-title">Proyectos Destacados</h2>}
+                        <div className="harvard-entry">
+                            <div className="harvard-entry-row">
+                                <span className="harvard-org">{proj.nombre || "Proyecto"}</span>
+                                <span className="harvard-date">{proj.periodo || ""}</span>
+                            </div>
+                            {proj.rol && (
+                                <div className="harvard-entry-row">
+                                    <span className="harvard-sub">{proj.rol}</span>
+                                </div>
+                            )}
+                            {headBullets.length > 0 && (
+                                <ul className="harvard-bullets">
+                                    {headBullets.map((b, bi) => <li key={bi}>{b}</li>)}
+                                </ul>
+                            )}
+                        </div>
+                    </section>
+                ),
+            });
+            extraChunks.forEach((chunk, ci) => {
+                bloques.push({
+                    id: `harv-proj-${pi}-cont-${ci}`,
+                    blockKind: "cont",
+                    node: (
+                        <section className="harvard-section">
+                            <div className="harvard-entry">
+                                <ul className="harvard-bullets">
+                                    {chunk.map((b, bi) => <li key={bi}>{b}</li>)}
+                                </ul>
+                            </div>
+                        </section>
+                    ),
+                });
+            });
+        });
+    }
+
+    if (tieneCertificaciones && certValidas.length > 0) {
+        certValidas.forEach((cert, ci) => {
+            bloques.push({
+                id: `harv-cert-${ci}`,
+                blockKind: ci === 0 ? "section" : "cont",
+                node: (
+                    <section className="harvard-section">
+                        {ci === 0 && <h2 className="harvard-section-title">Certificaciones y Cursos</h2>}
+                        <div className="harvard-entry">
+                            <div className="harvard-entry-row">
+                                <span className="harvard-org">{cert.titulo || "Certificación"}</span>
+                                <span className="harvard-date">{cert.periodo || ""}</span>
+                            </div>
+                            {cert.institucion && (
+                                <div className="harvard-entry-row">
+                                    <span className="harvard-sub">{cert.institucion}</span>
+                                </div>
+                            )}
+                        </div>
+                    </section>
+                ),
+            });
+        });
+    }
+
+    return { docClass: "harvard-doc", bloques };
+}
+
+export default function Curriculum_screen() {
     const { usuario } = useAuth();
     const usuarioId = usuario?.usuario_id || "default_user";
     const conUsuarioId = (path) => {
@@ -85,16 +1051,6 @@ export default function Curriculum_screen({ onNavigate = null, onCloseSection = 
     const notificarCurriculumsActualizados = () => {
         if (typeof window !== "undefined") {
             window.dispatchEvent(new CustomEvent("autoempleo:curriculums-updated"));
-        }
-    };
-
-    const abrirAsistenteCv = () => {
-        if (onCloseSection) onCloseSection();
-        if (onNavigate) {
-            onNavigate("/crear-curriculum");
-        } else {
-            window.history.pushState({}, "", "/crear-curriculum");
-            window.dispatchEvent(new PopStateEvent("popstate"));
         }
     };
 
@@ -114,6 +1070,10 @@ export default function Curriculum_screen({ onNavigate = null, onCloseSection = 
     const [beautifyError, setBeautifyError] = useState("");
     const [showOptionalSections, setShowOptionalSections] = useState(false);
     const fileInputRef = useRef(null);
+    const previewScrollRef = useRef(null);
+    const measureHostRef = useRef(null);
+    const [sheetWidth, setSheetWidth] = useState(780);
+    const [paginatedIndices, setPaginatedIndices] = useState([]);
 
     // Cargar currículums del usuario autenticado desde MongoDB
     useEffect(() => {
@@ -122,9 +1082,10 @@ export default function Curriculum_screen({ onNavigate = null, onCloseSection = 
             const data = await apiFetch(conUsuarioId("/api/curriculums"));
             if (!isMounted) return;
             if (data && Array.isArray(data.curriculums) && data.curriculums.length > 0) {
-                setCurriculums(data.curriculums);
-                const principal = data.curriculums.find(c => c.principal);
-                setSelectedCvId(principal ? principal.id : data.curriculums[0].id);
+                const normalizados = data.curriculums.map((c, idx) => normalizarCvRecibido(c, c?.id || Date.now() + idx));
+                setCurriculums(normalizados);
+                const principal = normalizados.find(c => c.principal);
+                setSelectedCvId(principal ? principal.id : normalizados[0].id);
             } else {
                 const vacio = generarCvVacio();
                 setCurriculums([vacio]);
@@ -307,7 +1268,7 @@ export default function Curriculum_screen({ onNavigate = null, onCloseSection = 
         if (!file) return;
 
         setIsUploading(true);
-        setUploadStatus("Procesando...");
+        setUploadStatus("Extrayendo texto...");
 
         const formData = new FormData();
         formData.append("file", file);
@@ -322,8 +1283,10 @@ export default function Curriculum_screen({ onNavigate = null, onCloseSection = 
             ];
 
             let result = null;
+            let lastErrorMsg = "";
             for (const ep of endpoints) {
                 try {
+                    setUploadStatus("Analizando CV con IA...");
                     const res = await fetch(ep, {
                         method: "POST",
                         body: formData
@@ -332,26 +1295,47 @@ export default function Curriculum_screen({ onNavigate = null, onCloseSection = 
                         result = await res.json();
                         break;
                     }
+                    let errPayload = null;
+                    try {
+                        errPayload = await res.json();
+                    } catch (_) {
+                        // Respuesta sin JSON
+                    }
+                    if (errPayload?.detail) {
+                        lastErrorMsg = errPayload.detail;
+                    }
+                    // Si es un error de validación de archivo/PDF escaneado (4xx distintos de 404), no reintentar
+                    if (res.status >= 400 && res.status < 500 && res.status !== 404) {
+                        throw new Error(lastErrorMsg || "No se pudo leer el contenido del archivo.");
+                    }
                 } catch (err) {
+                    if (err.message && lastErrorMsg && err.message === lastErrorMsg) {
+                        throw err;
+                    }
                     console.warn(`Error conectando a ${ep}:`, err);
                 }
             }
 
             if (result && result.cv) {
-                const cvData = result.cv;
+                const cvData = normalizarCvRecibido(result.cv);
                 setCurriculums(prev => {
                     const lista = Array.isArray(prev) ? prev : [];
                     const filtrados = lista.filter(c => !(c.id === defaultCv.id && !c.datos?.nombreCompleto && !c.datos?.resumen));
-                    return [cvData, ...filtrados];
+                    return [cvData, ...filtrados.filter(c => String(c.id) !== String(cvData.id))];
                 });
                 setSelectedCvId(cvData.id);
+                setFormato(cvData.formato || "harvard");
+                setHasUnsavedChanges(false);
+                setSaveSuccess(false);
+                setBeautifyInfo(null);
+                setDbStatus("MongoDB sincronizado");
                 notificarCurriculumsActualizados();
             } else {
-                throw new Error("No se pudo estructurar el CV.");
+                throw new Error(lastErrorMsg || "No se pudo estructurar el CV.");
             }
         } catch (error) {
             console.error("Error al procesar CV:", error);
-            alert("No se pudo procesar el archivo. Verifica que el backend esté activo.");
+            alert(error.message || "No se pudo procesar el archivo. Verifica que el backend esté activo.");
         } finally {
             setIsUploading(false);
             setUploadStatus("");
@@ -529,14 +1513,90 @@ export default function Curriculum_screen({ onNavigate = null, onCloseSection = 
         notificarCurriculumsActualizados();
     };
 
+    const { docClass, bloques } = construirBloquesCv({
+        formato,
+        datos,
+        listaEnlaces,
+        tieneProyectos,
+        tieneCertificaciones,
+        tieneIdiomas,
+    });
+    const bloquesSignature = `${cvActual?.id || ""}|${formato}|${JSON.stringify(datos)}`;
+
+    useEffect(() => {
+        const container = previewScrollRef.current;
+        if (!container) return;
+        const updateWidth = () => {
+            const target = Math.min(816, Math.max(320, Math.floor(container.clientWidth - 28)));
+            setSheetWidth((prev) => (Math.abs(prev - target) >= 2 ? target : prev));
+        };
+        updateWidth();
+        let rafId = null;
+        const observer = typeof ResizeObserver !== "undefined"
+            ? new ResizeObserver(() => {
+                if (rafId) cancelAnimationFrame(rafId);
+                rafId = requestAnimationFrame(updateWidth);
+            })
+            : null;
+        if (observer) observer.observe(container);
+        window.addEventListener("resize", updateWidth);
+        return () => {
+            if (rafId) cancelAnimationFrame(rafId);
+            if (observer) observer.disconnect();
+            window.removeEventListener("resize", updateWidth);
+        };
+    }, []);
+
+    useLayoutEffect(() => {
+        const host = measureHostRef.current;
+        if (!host || bloques.length === 0) return;
+
+        const blockEls = host.querySelectorAll(".cv-measure-block");
+        if (blockEls.length !== bloques.length) return;
+
+        const sheetTargetHeight = Math.round(sheetWidth * (11 / 8.5));
+        const maxContentHeight = Math.max(420, sheetTargetHeight - 60);
+
+        const pages = [];
+        let current = [];
+        let accHeight = 0;
+
+        for (let i = 0; i < blockEls.length; i++) {
+            const el = blockEls[i];
+            const cs = window.getComputedStyle(el);
+            const mt = parseFloat(cs.marginTop) || 0;
+            const mb = parseFloat(cs.marginBottom) || 0;
+            const rectH = el.getBoundingClientRect().height;
+            const totalWithMargin = current.length === 0 ? (rectH + mb) : (mt + rectH + mb);
+
+            if (current.length > 0 && accHeight + totalWithMargin > maxContentHeight) {
+                pages.push(current);
+                current = [i];
+                accHeight = rectH + mb;
+            } else {
+                current.push(i);
+                accHeight += totalWithMargin;
+            }
+        }
+        if (current.length > 0) pages.push(current);
+
+        setPaginatedIndices((prev) => {
+            const same = prev.length === pages.length
+                && prev.every((page, pi) => page.length === pages[pi]?.length && page.every((v, vi) => v === pages[pi][vi]));
+            return same ? prev : pages;
+        });
+    }, [bloquesSignature, sheetWidth, bloques.length]);
+
+    const pagesIndicesToRender = paginatedIndices.length > 0
+        && paginatedIndices.reduce((sum, page) => sum + page.length, 0) === bloques.length
+        ? paginatedIndices
+        : (bloques.length > 0 ? [bloques.map((_, idx) => idx)] : [[]]);
+    const sheetMinHeightPx = Math.round(sheetWidth * (11 / 8.5));
+
     const exportarCv = () => {
         const isCrono = formato === "cronologico";
         const isFuncional = formato === "funcional";
-        const docSelector = isCrono
-            ? ".preview-document.cronologico-doc"
-            : isFuncional
-                ? ".preview-document.funcional-doc"
-                : ".preview-document.harvard-doc";
+        const docSelector = `.preview-document.${docClass}`;
         const docPreview = document.querySelector(docSelector);
         const nombreCandidato = cvActual?.datos?.nombreCompleto || cvActual?.nombre || "Curriculum";
         const docTitle = isCrono
@@ -554,7 +1614,6 @@ export default function Curriculum_screen({ onNavigate = null, onCloseSection = 
         }
 
         try {
-            // Usar iframe aislado para exportar únicamente el documento sin interferencia de la interfaz
             const iframe = document.createElement("iframe");
             iframe.style.position = "fixed";
             iframe.style.right = "0";
@@ -565,513 +1624,13 @@ export default function Curriculum_screen({ onNavigate = null, onCloseSection = 
             iframe.style.visibility = "hidden";
             document.body.appendChild(iframe);
 
+            const clone = docPreview.cloneNode(true);
+            clone.querySelectorAll(".cv-sheet-page-label").forEach((el) => el.remove());
+
             const iframeDoc = iframe.contentWindow.document;
             iframeDoc.open();
 
-            const cssContent = isCrono ? `
-@page {
-    size: letter portrait;
-    margin: 12mm 15mm;
-}
-*, *::before, *::after {
-    box-sizing: border-box;
-}
-html, body {
-    margin: 0;
-    padding: 0;
-    background: #ffffff;
-    color: #0f172a;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
-}
-.cronologico-doc {
-    width: 100%;
-    max-width: 100%;
-    margin: 0 auto;
-    padding: 0;
-}
-.crono-header {
-    border-bottom: 1.5pt solid #cbd5e1;
-    padding-bottom: 6pt;
-    margin-bottom: 6pt;
-}
-.crono-name {
-    font-size: 19pt;
-    font-weight: 800;
-    letter-spacing: -0.3pt;
-    color: #0f172a;
-    margin: 0 0 2pt 0;
-    line-height: 1.15;
-}
-.crono-subheading {
-    font-size: 11pt;
-    font-weight: 600;
-    color: #2563eb;
-    margin: 0 0 3pt 0;
-}
-.crono-contact {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8pt;
-    font-size: 9pt;
-    color: #475569;
-    margin-top: 3pt;
-}
-.crono-contact-item {
-    display: inline-flex;
-    align-items: center;
-    gap: 3pt;
-    color: #475569;
-}
-.crono-section {
-    margin-top: 6pt;
-    page-break-inside: auto;
-    break-inside: auto;
-}
-.crono-section-header {
-    display: flex;
-    align-items: center;
-    gap: 5pt;
-    border-bottom: 1pt solid #cbd5e1;
-    padding-bottom: 2pt;
-    margin-bottom: 4pt;
-}
-.crono-section-bar {
-    width: 3pt;
-    height: 11pt;
-    background-color: #2563eb;
-    border-radius: 1pt;
-    display: inline-block;
-}
-.crono-section-title {
-    font-size: 10.5pt;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.5pt;
-    color: #0f172a;
-    margin: 0;
-}
-.crono-summary {
-    font-size: 9.5pt;
-    line-height: 1.35;
-    color: #334155;
-    margin: 0;
-    text-align: justify;
-}
-.crono-timeline {
-    padding-left: 10pt;
-    border-left: 1.5pt solid #cbd5e1;
-    margin-left: 3pt;
-    display: flex;
-    flex-direction: column;
-    gap: 6pt;
-}
-.crono-entry {
-    page-break-inside: avoid;
-    break-inside: avoid;
-    position: relative;
-    margin-bottom: 4pt;
-}
-.crono-entry::before {
-    content: "";
-    position: absolute;
-    left: -14.5pt;
-    top: 3pt;
-    width: 6pt;
-    height: 6pt;
-    border-radius: 50%;
-    background-color: #2563eb;
-    border: 1pt solid #ffffff;
-}
-.crono-entry-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 6pt;
-}
-.crono-entry-titles {
-    display: flex;
-    flex-direction: column;
-    gap: 1pt;
-}
-.crono-entry-role {
-    font-size: 9.5pt;
-    font-weight: 700;
-    color: #0f172a;
-}
-.crono-entry-company {
-    font-size: 9pt;
-    font-weight: 600;
-    color: #475569;
-}
-.crono-date-badge {
-    padding: 1.5pt 5pt;
-    border-radius: 3pt;
-    background-color: #f1f5f9;
-    border: 0.5pt solid #cbd5e1;
-    font-size: 8.5pt;
-    font-weight: 600;
-    color: #1e293b;
-    white-space: nowrap;
-}
-.crono-bullets {
-    margin: 2pt 0 0 0;
-    padding-left: 12pt;
-    list-style-type: disc;
-}
-.crono-bullets li {
-    font-size: 9pt;
-    line-height: 1.32;
-    color: #334155;
-    margin-bottom: 1.5pt;
-    text-align: justify;
-}
-.crono-skills-container {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4pt;
-    margin-top: 2pt;
-}
-.crono-skill-pill {
-    padding: 1.5pt 6pt;
-    border: 0.5pt solid #cbd5e1;
-    background-color: #f8fafc;
-    border-radius: 10pt;
-    font-size: 8.5pt;
-    font-weight: 500;
-    color: #1e293b;
-}
-` : isFuncional ? `
-@page {
-    size: letter portrait;
-    margin: 12mm 15mm;
-}
-*, *::before, *::after {
-    box-sizing: border-box;
-}
-html, body {
-    margin: 0;
-    padding: 0;
-    background: #ffffff;
-    color: #0f172a;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
-}
-.funcional-doc {
-    width: 100%;
-    max-width: 100%;
-    margin: 0 auto;
-    padding: 0;
-}
-.funcional-header {
-    border-bottom: 2pt solid #0284c7;
-    padding-bottom: 5pt;
-    margin-bottom: 5pt;
-}
-.funcional-name {
-    font-size: 19pt;
-    font-weight: 800;
-    letter-spacing: -0.3pt;
-    color: #0f172a;
-    margin: 0 0 2pt 0;
-    line-height: 1.15;
-}
-.funcional-subheading {
-    font-size: 11pt;
-    font-weight: 600;
-    color: #0284c7;
-    margin: 0 0 3pt 0;
-}
-.funcional-contact-bar {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8pt;
-    font-size: 9pt;
-    color: #475569;
-    margin-top: 2pt;
-}
-.funcional-contact-item {
-    display: inline-flex;
-    align-items: center;
-    gap: 3pt;
-}
-.funcional-section {
-    margin-top: 6pt;
-    page-break-inside: auto;
-    break-inside: auto;
-}
-.funcional-section-header {
-    border-bottom: 1pt solid #cbd5e1;
-    padding-bottom: 2pt;
-    margin-bottom: 4pt;
-}
-.funcional-section-title {
-    font-size: 10.5pt;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.5pt;
-    color: #0f172a;
-    border-left: 2.5pt solid #0284c7;
-    padding-left: 4pt;
-    margin: 0;
-}
-.funcional-summary {
-    font-size: 9.5pt;
-    line-height: 1.35;
-    color: #334155;
-    margin: 0;
-    text-align: justify;
-}
-.funcional-skills-grid {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4pt;
-    margin-top: 2pt;
-}
-.funcional-skill-card {
-    display: inline-flex;
-    align-items: center;
-    gap: 3pt;
-    padding: 2pt 6pt;
-    background-color: #f0f9ff;
-    border: 0.5pt solid #bae6fd;
-    border-radius: 3pt;
-    font-size: 8.5pt;
-    font-weight: 600;
-    color: #0369a1;
-}
-.funcional-skill-bullet {
-    color: #0284c7;
-    font-size: 6pt;
-}
-.funcional-experience-list {
-    display: flex;
-    flex-direction: column;
-    gap: 5pt;
-}
-.funcional-entry {
-    page-break-inside: avoid;
-    break-inside: avoid;
-    margin-bottom: 4pt;
-}
-.funcional-entry-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 6pt;
-}
-.funcional-entry-title-wrap {
-    display: flex;
-    flex-direction: column;
-    gap: 1pt;
-}
-.funcional-entry-role {
-    font-size: 9.5pt;
-    font-weight: 700;
-    color: #0f172a;
-}
-.funcional-entry-company {
-    font-size: 9pt;
-    font-weight: 600;
-    color: #475569;
-}
-.funcional-date {
-    padding: 1.5pt 5pt;
-    border-radius: 3pt;
-    background-color: #f8fafc;
-    border: 0.5pt solid #cbd5e1;
-    font-size: 8.5pt;
-    font-weight: 600;
-    color: #334155;
-    white-space: nowrap;
-}
-.funcional-bullets {
-    margin: 2pt 0 0 0;
-    padding-left: 12pt;
-    list-style-type: disc;
-}
-.funcional-bullets li {
-    font-size: 9pt;
-    line-height: 1.32;
-    color: #334155;
-    margin-bottom: 1.5pt;
-    text-align: justify;
-}
-.funcional-edu-grid {
-    display: flex;
-    flex-direction: column;
-    gap: 4pt;
-}
-.funcional-edu-item {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    font-size: 9pt;
-}
-.funcional-edu-degree {
-    font-weight: 700;
-    color: #0f172a;
-}
-.funcional-edu-school {
-    color: #475569;
-    font-size: 8.5pt;
-    margin-left: 4pt;
-}
-.funcional-edu-date {
-    font-style: italic;
-    color: #64748b;
-    font-size: 8.5pt;
-}
-` : `
-@page {
-    size: letter portrait;
-    margin: 12mm 15mm;
-}
-*, *::before, *::after {
-    box-sizing: border-box;
-}
-html, body {
-    margin: 0;
-    padding: 0;
-    background: #ffffff;
-    color: #000000;
-    font-family: "Times New Roman", Times, "Georgia", Garamond, serif;
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
-}
-.harvard-doc {
-    width: 100%;
-    max-width: 100%;
-    margin: 0 auto;
-    padding: 0;
-    font-family: "Times New Roman", Times, "Georgia", Garamond, serif;
-}
-.harvard-header {
-    text-align: center;
-    margin-bottom: 6pt;
-}
-.harvard-name {
-    font-family: "Times New Roman", Times, "Georgia", Garamond, serif;
-    font-size: 19pt;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.6pt;
-    color: #000000;
-    margin: 0 0 3pt 0;
-    line-height: 1.15;
-}
-.harvard-subheading {
-    font-size: 11pt;
-    font-style: italic;
-    color: #222222;
-    margin-bottom: 3pt;
-    line-height: 1.25;
-}
-.harvard-contact {
-    font-size: 9.5pt;
-    color: #000000;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 4pt;
-    line-height: 1.3;
-    margin: 0;
-}
-.harvard-sep {
-    font-weight: bold;
-    color: #000000;
-    margin: 0 2pt;
-}
-.harvard-section {
-    margin-top: 7pt;
-    page-break-inside: auto;
-    break-inside: auto;
-}
-.harvard-section-title {
-    font-family: "Times New Roman", Times, "Georgia", Garamond, serif;
-    font-size: 11pt;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.6pt;
-    color: #000000;
-    border-bottom: 1pt solid #000000;
-    padding-bottom: 1.5pt;
-    margin: 0 0 3.5pt 0;
-}
-.harvard-summary {
-    font-size: 9.5pt;
-    line-height: 1.35;
-    color: #000000;
-    margin: 2pt 0 0 0;
-    text-align: justify;
-}
-.harvard-entry {
-    margin-bottom: 5pt;
-    page-break-inside: avoid;
-    break-inside: avoid;
-}
-.harvard-entry:last-child {
-    margin-bottom: 0;
-}
-.harvard-entry-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    font-size: 9.5pt;
-    line-height: 1.3;
-    width: 100%;
-}
-.harvard-org {
-    font-weight: 700;
-    color: #000000;
-}
-.harvard-loc {
-    font-weight: 700;
-    color: #000000;
-    text-align: right;
-    white-space: nowrap;
-}
-.harvard-sub {
-    font-style: italic;
-    color: #000000;
-}
-.harvard-date {
-    font-style: italic;
-    color: #000000;
-    text-align: right;
-    white-space: nowrap;
-}
-.harvard-bullets {
-    margin: 2pt 0 0 0;
-    padding-left: 14pt;
-    list-style-type: disc;
-}
-.harvard-bullets li {
-    font-size: 9.5pt;
-    line-height: 1.32;
-    color: #000000;
-    margin-bottom: 1.8pt;
-    text-align: justify;
-}
-.harvard-skills-block {
-    margin-top: 2.5pt;
-}
-.harvard-skill-line {
-    font-size: 9.5pt;
-    line-height: 1.32;
-    color: #000000;
-    margin: 0;
-}
-.harvard-bold {
-    font-weight: 700;
-    color: #000000;
-}
-`;
-
+            const cssContent = construirCssExportacion(formato);
             iframeDoc.write(`<!DOCTYPE html>
 <html lang="es">
 <head>
@@ -1082,8 +1641,8 @@ ${cssContent}
 </style>
 </head>
 <body>
-<div class="${isCrono ? "cronologico-doc" : isFuncional ? "funcional-doc" : "harvard-doc"}">
-${docPreview.innerHTML}
+<div class="${docClass}">
+${clone.innerHTML}
 </div>
 </body>
 </html>`);
@@ -1117,11 +1676,11 @@ ${docPreview.innerHTML}
                         <FiPlus size={28} />
                     </div>
 
-                    {/* Botón subir CV existente con IA (qwen3.5:2b) */}
+                    {/* Botón subir CV existente con IA local */}
                     <div
                         className={`item_curriculum item_curriculum_upload ${isUploading ? "uploading" : ""}`}
                         onClick={() => !isUploading && fileInputRef.current?.click()}
-                        title="Subir CV existente (PDF, Word, TXT) - Extraer con qwen3.5:2b"
+                        title="Subir CV existente (PDF, Word, TXT) y extraer todos los datos con IA local"
                     >
                         {isUploading ? (
                             <div className="upload-spinner-wrap">
@@ -1199,16 +1758,6 @@ ${docPreview.innerHTML}
                         <div className="editor-toolbar-actions">
                             <button
                                 type="button"
-                                className="btn-beautify-cv"
-                                onClick={abrirAsistenteCv}
-                                disabled={isBeautifying || isSaving}
-                                title="Responder preguntas guiadas paso a paso para crear un CV con IA"
-                            >
-                                <IoSparklesOutline size={14} />
-                                <span>Asistente IA</span>
-                            </button>
-                            <button
-                                type="button"
                                 className={`btn-beautify-cv ${isBeautifying ? "beautifying" : ""}`}
                                 onClick={embellecerConIA}
                                 disabled={isBeautifying || isSaving}
@@ -1272,30 +1821,6 @@ ${docPreview.innerHTML}
                             </button>
                         </div>
                     </div>
-
-                    {mostrarBannerBeautify && (
-                        <div className={`beautify-status-bar ${beautifyError ? "beautify-status-error" : "beautify-status-ok"}`}>
-                            {beautifyError ? (
-                                <>
-                                    <span className="beautify-status-text">{beautifyError}</span>
-                                    <button type="button" className="beautify-status-action" onClick={() => setBeautifyError("")} title="Cerrar aviso">
-                                        <FiX size={13} />
-                                    </button>
-                                </>
-                            ) : (
-                                <>
-                                    <span className="beautify-status-text">
-                                        Texto mejorado con IA local sin datos inventados
-                                        {beautifyInfo?.camposExtra?.length > 0 ? ` • Campos extra: ${beautifyInfo.camposExtra.join(", ")}` : ""}
-                                    </span>
-                                    <button type="button" className="beautify-status-action" onClick={deshacerEmbellecimiento} title="Revertir cambios de la IA">
-                                        <FiRotateCcw size={12} />
-                                        <span>Deshacer</span>
-                                    </button>
-                                </>
-                            )}
-                        </div>
-                    )}
 
                     {/* Scroll del formulario */}
                     <div className="editor-scroll">
@@ -1581,565 +2106,80 @@ ${docPreview.innerHTML}
                                 </button>
                             </div>
                         </div>
-                        <button type="button" className="btn-download" title="Descargar / Exportar a PDF" onClick={exportarCv}>
-                            <FiDownload size={15} /> Exportar PDF
-                        </button>
+                        <div className="preview-toolbar-actions">
+                            <span className="preview-page-badge">
+                                {pagesIndicesToRender.length} {pagesIndicesToRender.length === 1 ? "hoja" : "hojas"} · Carta
+                            </span>
+                            <button type="button" className="btn-download" title="Descargar / Exportar a PDF" onClick={exportarCv}>
+                                <FiDownload size={15} /> Exportar PDF
+                            </button>
+                        </div>
                     </div>
 
-                    <div className="preview-scroll">
-                        {formato === "cronologico" ? (
-                            <div className="preview-document cronologico-doc">
-                                {/* Cabecera Moderna Cronológico Inverso */}
-                                <header className="crono-header">
-                                    <h1 className="crono-name">{datos.nombreCompleto || "NOMBRE COMPLETO"}</h1>
-                                    {datos.profesionTitulo && (
-                                        <div className="crono-subheading">{datos.profesionTitulo}</div>
-                                    )}
-                                    <div className="crono-contact">
-                                        {datos.email && (
-                                            <span className="crono-contact-item">
-                                                <IoMailOutline size={13} />
-                                                <span>{datos.email}</span>
-                                            </span>
-                                        )}
-                                        {datos.telefono && (
-                                            <span className="crono-contact-item">
-                                                <IoCallOutline size={13} />
-                                                <span>{datos.telefono}</span>
-                                            </span>
-                                        )}
-                                        {datos.ubicacion && (
-                                            <span className="crono-contact-item">
-                                                <IoLocationOutline size={13} />
-                                                <span>{datos.ubicacion}</span>
-                                            </span>
-                                        )}
-                                        {listaEnlaces.map((url, li) => (
-                                            <span className="crono-contact-item" key={li}>
-                                                <IoLinkOutline size={13} />
-                                                <span>{url}</span>
-                                            </span>
-                                        ))}
-                                    </div>
-                                </header>
-
-                                {/* Perfil / Resumen Profesional */}
-                                {datos.resumen && (
-                                    <section className="crono-section">
-                                        <div className="crono-section-header">
-                                            <span className="crono-section-bar"></span>
-                                            <h2 className="crono-section-title">Perfil Profesional</h2>
+                    <div className="preview-scroll" ref={previewScrollRef}>
+                        {/* Host oculto de medición exacta por bloque (mismo ancho de hoja) */}
+                        <div
+                            ref={measureHostRef}
+                            className={`cv-measure-host preview-document ${docClass}`}
+                            style={{ width: `${sheetWidth}px` }}
+                            aria-hidden="true"
+                        >
+                            <div className="cv-sheet-measure">
+                                <div className="cv-sheet-content">
+                                    {bloques.map((blk) => (
+                                        <div
+                                            key={blk.id}
+                                            className={`cv-block cv-measure-block ${
+                                                blk.blockKind === "header"
+                                                    ? "cv-block-header"
+                                                    : blk.blockKind === "section"
+                                                        ? "cv-block-section"
+                                                        : "cv-block-cont"
+                                            }`}
+                                        >
+                                            {blk.node}
                                         </div>
-                                        <p className="crono-summary">{datos.resumen}</p>
-                                    </section>
-                                )}
-
-                                {/* Experiencia Laboral — Primero en Cronológico Inverso */}
-                                {datos.experiencia?.length > 0 && datos.experiencia.some(e => e.puesto || e.empresa) && (
-                                    <section className="crono-section">
-                                        <div className="crono-section-header">
-                                            <span className="crono-section-bar"></span>
-                                            <h2 className="crono-section-title">Experiencia Laboral</h2>
-                                        </div>
-                                        <div className="crono-timeline">
-                                            {ordenarCronologicoInverso(datos.experiencia.filter(e => e.puesto || e.empresa)).map((exp, i) => {
-                                                const bullets = exp.descripcion
-                                                    ? exp.descripcion.split("\n").map(l => l.trim()).filter(Boolean)
-                                                    : [];
-                                                return (
-                                                    <div className="crono-entry" key={i}>
-                                                        <div className="crono-entry-header">
-                                                            <div className="crono-entry-titles">
-                                                                <span className="crono-entry-role">{exp.puesto || "Cargo"}</span>
-                                                                <span className="crono-entry-company">
-                                                                    {exp.empresa || "Empresa"}
-                                                                    {datos.ubicacion && <span> • {datos.ubicacion}</span>}
-                                                                </span>
-                                                            </div>
-                                                            {exp.periodo && (
-                                                                <span className="crono-date-badge">{exp.periodo}</span>
-                                                            )}
-                                                        </div>
-                                                        {bullets.length > 0 && (
-                                                            <ul className="crono-bullets">
-                                                                {bullets.map((b, bi) => (
-                                                                    <li key={bi}>{b.replace(/^[•\-\*]\s*/, "")}</li>
-                                                                ))}
-                                                            </ul>
-                                                        )}
-                                                    </div>
-                                                );
-                                            })}
-                                        </div>
-                                    </section>
-                                )}
-
-                                {/* Educación — Después de Experiencia en Cronológico Inverso */}
-                                {datos.educacion?.length > 0 && datos.educacion.some(e => e.titulo || e.institucion) && (
-                                    <section className="crono-section">
-                                        <div className="crono-section-header">
-                                            <span className="crono-section-bar"></span>
-                                            <h2 className="crono-section-title">Educación</h2>
-                                        </div>
-                                        <div className="crono-timeline">
-                                            {ordenarCronologicoInverso(datos.educacion.filter(e => e.titulo || e.institucion)).map((edu, i) => (
-                                                <div className="crono-entry" key={i}>
-                                                    <div className="crono-entry-header">
-                                                        <div className="crono-entry-titles">
-                                                            <span className="crono-entry-role">{edu.titulo || "Título / Grado"}</span>
-                                                            <span className="crono-entry-company">{edu.institucion || "Institución"}</span>
-                                                        </div>
-                                                        {edu.periodo && (
-                                                            <span className="crono-date-badge">{edu.periodo}</span>
-                                                        )}
-                                                    </div>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    </section>
-                                )}
-
-                                {/* Habilidades y Tecnologías — Badges ATS */}
-                                {datos.habilidades?.length > 0 && (
-                                    <section className="crono-section">
-                                        <div className="crono-section-header">
-                                            <span className="crono-section-bar"></span>
-                                            <h2 className="crono-section-title">Habilidades y Tecnologías</h2>
-                                        </div>
-                                        <div className="crono-skills-container">
-                                            {datos.habilidades.map((hab, hi) => (
-                                                <span className="crono-skill-pill" key={hi}>{hab}</span>
-                                            ))}
-                                        </div>
-                                    </section>
-                                )}
-
-                                {/* Proyectos Destacados — Cronológico Inverso */}
-                                {tieneProyectos && (
-                                    <section className="crono-section">
-                                        <div className="crono-section-header">
-                                            <span className="crono-section-bar"></span>
-                                            <h2 className="crono-section-title">Proyectos Destacados</h2>
-                                        </div>
-                                        <div className="crono-timeline">
-                                            {datos.proyectos.filter(p => p.nombre || p.descripcion).map((proj, pi) => {
-                                                const bullets = proj.descripcion
-                                                    ? proj.descripcion.split("\n").map(l => l.trim()).filter(Boolean)
-                                                    : [];
-                                                return (
-                                                    <div className="crono-entry" key={pi}>
-                                                        <div className="crono-entry-header">
-                                                            <div className="crono-entry-titles">
-                                                                <span className="crono-entry-role">{proj.nombre || "Proyecto"}</span>
-                                                                {proj.rol && <span className="crono-entry-company">{proj.rol}</span>}
-                                                            </div>
-                                                            {proj.periodo && <span className="crono-date-badge">{proj.periodo}</span>}
-                                                        </div>
-                                                        {bullets.length > 0 && (
-                                                            <ul className="crono-bullets">
-                                                                {bullets.map((b, bi) => (
-                                                                    <li key={bi}>{b.replace(/^[•\-\*]\s*/, "")}</li>
-                                                                ))}
-                                                            </ul>
-                                                        )}
-                                                    </div>
-                                                );
-                                            })}
-                                        </div>
-                                    </section>
-                                )}
-
-                                {/* Certificaciones — Cronológico Inverso */}
-                                {tieneCertificaciones && (
-                                    <section className="crono-section">
-                                        <div className="crono-section-header">
-                                            <span className="crono-section-bar"></span>
-                                            <h2 className="crono-section-title">Certificaciones y Cursos</h2>
-                                        </div>
-                                        <div className="crono-timeline">
-                                            {datos.certificaciones.filter(c => c.titulo || c.institucion).map((cert, ci) => (
-                                                <div className="crono-entry" key={ci}>
-                                                    <div className="crono-entry-header">
-                                                        <div className="crono-entry-titles">
-                                                            <span className="crono-entry-role">{cert.titulo || "Certificación"}</span>
-                                                            {cert.institucion && <span className="crono-entry-company">{cert.institucion}</span>}
-                                                        </div>
-                                                        {cert.periodo && <span className="crono-date-badge">{cert.periodo}</span>}
-                                                    </div>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    </section>
-                                )}
-
-                                {/* Idiomas — Cronológico Inverso */}
-                                {tieneIdiomas && (
-                                    <section className="crono-section">
-                                        <div className="crono-section-header">
-                                            <span className="crono-section-bar"></span>
-                                            <h2 className="crono-section-title">Idiomas</h2>
-                                        </div>
-                                        <div className="crono-skills-container">
-                                            {datos.idiomas.filter(l => l.idioma).map((idi, li) => (
-                                                <span className="crono-skill-pill" key={li}>
-                                                    {idi.idioma}{idi.nivel ? ` — ${idi.nivel}` : ""}
-                                                </span>
-                                            ))}
-                                        </div>
-                                    </section>
-                                )}
+                                    ))}
+                                </div>
                             </div>
-                        ) : formato === "funcional" ? (
-                            <div className="preview-document funcional-doc">
-                                {/* Cabecera Funcional */}
-                                <header className="funcional-header">
-                                    <div className="funcional-header-main">
-                                        <h1 className="funcional-name">{datos.nombreCompleto || "NOMBRE COMPLETO"}</h1>
-                                        {datos.profesionTitulo && (
-                                            <div className="funcional-subheading">{datos.profesionTitulo}</div>
-                                        )}
-                                    </div>
-                                    <div className="funcional-contact-bar">
-                                        {datos.email && (
-                                            <span className="funcional-contact-item">
-                                                <IoMailOutline size={13} />
-                                                <span>{datos.email}</span>
-                                            </span>
-                                        )}
-                                        {datos.telefono && (
-                                            <span className="funcional-contact-item">
-                                                <IoCallOutline size={13} />
-                                                <span>{datos.telefono}</span>
-                                            </span>
-                                        )}
-                                        {datos.ubicacion && (
-                                            <span className="funcional-contact-item">
-                                                <IoLocationOutline size={13} />
-                                                <span>{datos.ubicacion}</span>
-                                            </span>
-                                        )}
-                                        {listaEnlaces.map((url, li) => (
-                                            <span className="funcional-contact-item" key={li}>
-                                                <IoLinkOutline size={13} />
-                                                <span>{url}</span>
-                                            </span>
-                                        ))}
-                                    </div>
-                                </header>
+                        </div>
 
-                                {/* Perfil Profesional / Propuesta de Valor */}
-                                {datos.resumen && (
-                                    <section className="funcional-section">
-                                        <div className="funcional-section-header">
-                                            <h2 className="funcional-section-title">Perfil y Enfoque Profesional</h2>
-                                        </div>
-                                        <p className="funcional-summary">{datos.resumen}</p>
-                                    </section>
-                                )}
-
-                                {/* Competencias Clave y Especialidades — Núcleo del Formato Funcional */}
-                                {datos.habilidades?.length > 0 && (
-                                    <section className="funcional-section">
-                                        <div className="funcional-section-header">
-                                            <h2 className="funcional-section-title">Competencias Clave y Especialidades</h2>
-                                        </div>
-                                        <div className="funcional-skills-grid">
-                                            {datos.habilidades.map((hab, idx) => (
-                                                <div className="funcional-skill-card" key={idx}>
-                                                    <span className="funcional-skill-bullet">◆</span>
-                                                    <span className="funcional-skill-text">{hab}</span>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    </section>
-                                )}
-
-                                {/* Experiencia y Logros Funcionales */}
-                                {datos.experiencia?.length > 0 && datos.experiencia.some(e => e.puesto || e.empresa) && (
-                                    <section className="funcional-section">
-                                        <div className="funcional-section-header">
-                                            <h2 className="funcional-section-title">Experiencia y Logros Funcionales</h2>
-                                        </div>
-                                        <div className="funcional-experience-list">
-                                            {datos.experiencia.filter(e => e.puesto || e.empresa).map((exp, i) => {
-                                                const bullets = exp.descripcion
-                                                    ? exp.descripcion.split("\n").map(l => l.trim()).filter(Boolean)
-                                                    : [];
+                        {/* Documento paginado en hojas físicas Carta (8.5in × 11in) */}
+                        <div className={`preview-document ${docClass} preview-paginated`}>
+                            {pagesIndicesToRender.map((idxList, pageIdx) => (
+                                <div className="cv-sheet-wrapper" key={`sheet-${pageIdx}`}>
+                                    <article
+                                        className={`cv-sheet ${docClass}`}
+                                        data-page={pageIdx + 1}
+                                        style={{ minHeight: `${sheetMinHeightPx}px` }}
+                                    >
+                                        <div className="cv-sheet-content">
+                                            {idxList.map((blkIdx) => {
+                                                const blk = bloques[blkIdx];
+                                                if (!blk) return null;
                                                 return (
-                                                    <div className="funcional-entry" key={i}>
-                                                        <div className="funcional-entry-header">
-                                                            <div className="funcional-entry-title-wrap">
-                                                                <span className="funcional-entry-role">{exp.puesto || "Cargo"}</span>
-                                                                <span className="funcional-entry-company">
-                                                                    {exp.empresa || "Empresa"}
-                                                                    {datos.ubicacion && <span> — {datos.ubicacion}</span>}
-                                                                </span>
-                                                            </div>
-                                                            {exp.periodo && (
-                                                                <span className="funcional-date">{exp.periodo}</span>
-                                                            )}
-                                                        </div>
-                                                        {bullets.length > 0 && (
-                                                            <ul className="funcional-bullets">
-                                                                {bullets.map((b, bi) => (
-                                                                    <li key={bi}>{b.replace(/^[•\-\*]\s*/, "")}</li>
-                                                                ))}
-                                                            </ul>
-                                                        )}
+                                                    <div
+                                                        key={blk.id}
+                                                        className={`cv-block ${
+                                                            blk.blockKind === "header"
+                                                                ? "cv-block-header"
+                                                                : blk.blockKind === "section"
+                                                                    ? "cv-block-section"
+                                                                    : "cv-block-cont"
+                                                        }`}
+                                                    >
+                                                        {blk.node}
                                                     </div>
                                                 );
                                             })}
                                         </div>
-                                    </section>
-                                )}
-
-                                {/* Educación y Credenciales */}
-                                {datos.educacion?.length > 0 && datos.educacion.some(e => e.titulo || e.institucion) && (
-                                    <section className="funcional-section">
-                                        <div className="funcional-section-header">
-                                            <h2 className="funcional-section-title">Educación y Credenciales</h2>
-                                        </div>
-                                        <div className="funcional-edu-grid">
-                                            {datos.educacion.filter(e => e.titulo || e.institucion).map((edu, i) => (
-                                                <div className="funcional-edu-item" key={i}>
-                                                    <div className="funcional-edu-main">
-                                                        <span className="funcional-edu-degree">{edu.titulo || "Título / Grado"}</span>
-                                                        <span className="funcional-edu-school">{edu.institucion || "Institución"}</span>
-                                                    </div>
-                                                    {edu.periodo && (
-                                                        <span className="funcional-edu-date">{edu.periodo}</span>
-                                                    )}
-                                                </div>
-                                            ))}
-                                        </div>
-                                    </section>
-                                )}
-
-                                {/* Proyectos Destacados — Funcional */}
-                                {tieneProyectos && (
-                                    <section className="funcional-section">
-                                        <div className="funcional-section-header">
-                                            <h2 className="funcional-section-title">Proyectos Destacados</h2>
-                                        </div>
-                                        <div className="funcional-experience-list">
-                                            {datos.proyectos.filter(p => p.nombre || p.descripcion).map((proj, pi) => {
-                                                const bullets = proj.descripcion
-                                                    ? proj.descripcion.split("\n").map(l => l.trim()).filter(Boolean)
-                                                    : [];
-                                                return (
-                                                    <div className="funcional-entry" key={pi}>
-                                                        <div className="funcional-entry-header">
-                                                            <div className="funcional-entry-title-wrap">
-                                                                <span className="funcional-entry-role">{proj.nombre || "Proyecto"}</span>
-                                                                {proj.rol && <span className="funcional-entry-company">{proj.rol}</span>}
-                                                            </div>
-                                                            {proj.periodo && <span className="funcional-date">{proj.periodo}</span>}
-                                                        </div>
-                                                        {bullets.length > 0 && (
-                                                            <ul className="funcional-bullets">
-                                                                {bullets.map((b, bi) => (
-                                                                    <li key={bi}>{b.replace(/^[•\-\*]\s*/, "")}</li>
-                                                                ))}
-                                                            </ul>
-                                                        )}
-                                                    </div>
-                                                );
-                                            })}
-                                        </div>
-                                    </section>
-                                )}
-
-                                {/* Certificaciones — Funcional */}
-                                {tieneCertificaciones && (
-                                    <section className="funcional-section">
-                                        <div className="funcional-section-header">
-                                            <h2 className="funcional-section-title">Certificaciones y Cursos</h2>
-                                        </div>
-                                        <div className="funcional-edu-grid">
-                                            {datos.certificaciones.filter(c => c.titulo || c.institucion).map((cert, ci) => (
-                                                <div className="funcional-edu-item" key={ci}>
-                                                    <div className="funcional-edu-main">
-                                                        <span className="funcional-edu-degree">{cert.titulo || "Certificación"}</span>
-                                                        {cert.institucion && <span className="funcional-edu-school">{cert.institucion}</span>}
-                                                    </div>
-                                                    {cert.periodo && <span className="funcional-edu-date">{cert.periodo}</span>}
-                                                </div>
-                                            ))}
-                                        </div>
-                                    </section>
-                                )}
-
-                                {/* Idiomas — Funcional */}
-                                {tieneIdiomas && (
-                                    <section className="funcional-section">
-                                        <div className="funcional-section-header">
-                                            <h2 className="funcional-section-title">Idiomas</h2>
-                                        </div>
-                                        <div className="funcional-skills-grid">
-                                            {datos.idiomas.filter(l => l.idioma).map((idi, li) => (
-                                                <div className="funcional-skill-card" key={li}>
-                                                    <span className="funcional-skill-bullet">◆</span>
-                                                    <span className="funcional-skill-text">
-                                                        {idi.idioma}{idi.nivel ? ` (${idi.nivel})` : ""}
-                                                    </span>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    </section>
-                                )}
-                            </div>
-                        ) : (
-                            <div className="preview-document harvard-doc">
-                                {/* Cabecera Harvard: Nombre centrado en mayúsculas y línea de contacto */}
-                                <header className="harvard-header">
-                                    <h1 className="harvard-name">{datos.nombreCompleto || "NOMBRE COMPLETO"}</h1>
-                                    {datos.profesionTitulo && (
-                                        <div className="harvard-subheading">{datos.profesionTitulo}</div>
-                                    )}
-                                    <div className="harvard-contact">
-                                        {[datos.ubicacion, datos.telefono, datos.email, ...listaEnlaces].filter(Boolean).map((item, idx, arr) => (
-                                            <React.Fragment key={idx}>
-                                                <span>{item}</span>
-                                                {idx < arr.length - 1 && <span className="harvard-sep">•</span>}
-                                            </React.Fragment>
-                                        ))}
+                                    </article>
+                                    <div className="cv-sheet-page-label">
+                                        Hoja {pageIdx + 1} de {pagesIndicesToRender.length}
                                     </div>
-                                </header>
-
-                                {/* Resumen Profesional (si aplica) */}
-                                {datos.resumen && (
-                                    <section className="harvard-section">
-                                        <h2 className="harvard-section-title">Resumen Profesional</h2>
-                                        <p className="harvard-summary">{datos.resumen}</p>
-                                    </section>
-                                )}
-
-                                {/* Educación — Sección estándar Harvard College */}
-                                {datos.educacion?.length > 0 && datos.educacion.some(e => e.titulo || e.institucion) && (
-                                    <section className="harvard-section">
-                                        <h2 className="harvard-section-title">Educación</h2>
-                                        {datos.educacion.filter(e => e.titulo || e.institucion).map((edu, i) => (
-                                            <div className="harvard-entry" key={i}>
-                                                <div className="harvard-entry-row">
-                                                    <span className="harvard-org">{edu.institucion || "Institución"}</span>
-                                                    <span className="harvard-loc">{datos.ubicacion || ""}</span>
-                                                </div>
-                                                <div className="harvard-entry-row">
-                                                    <span className="harvard-sub">{edu.titulo || "Título / Grado"}</span>
-                                                    <span className="harvard-date">{edu.periodo || ""}</span>
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </section>
-                                )}
-
-                                {/* Experiencia Laboral — Título de empresa en negrita, fechas a la derecha y viñetas de acción */}
-                                {datos.experiencia?.length > 0 && datos.experiencia.some(e => e.puesto || e.empresa) && (
-                                    <section className="harvard-section">
-                                        <h2 className="harvard-section-title">Experiencia Laboral</h2>
-                                        {datos.experiencia.filter(e => e.puesto || e.empresa).map((exp, i) => {
-                                            const bullets = exp.descripcion
-                                                ? exp.descripcion.split("\n").map(l => l.trim()).filter(Boolean)
-                                                : [];
-                                            return (
-                                                <div className="harvard-entry" key={i}>
-                                                    <div className="harvard-entry-row">
-                                                        <span className="harvard-org">{exp.empresa || "Empresa"}</span>
-                                                        <span className="harvard-loc">{datos.ubicacion || ""}</span>
-                                                    </div>
-                                                    <div className="harvard-entry-row">
-                                                        <span className="harvard-sub">{exp.puesto || "Cargo"}</span>
-                                                        <span className="harvard-date">{exp.periodo || ""}</span>
-                                                    </div>
-                                                    {bullets.length > 0 && (
-                                                        <ul className="harvard-bullets">
-                                                            {bullets.map((b, bi) => (
-                                                                <li key={bi}>{b.replace(/^[•\-\*]\s*/, "")}</li>
-                                                            ))}
-                                                        </ul>
-                                                    )}
-                                                </div>
-                                            );
-                                        })}
-                                    </section>
-                                )}
-
-                                {/* Habilidades — Listado limpio en texto ATS compliant */}
-                                {(datos.habilidades?.length > 0 || tieneIdiomas) && (
-                                    <section className="harvard-section">
-                                        <h2 className="harvard-section-title">Habilidades e Información Adicional</h2>
-                                        <div className="harvard-skills-block">
-                                            {datos.habilidades?.length > 0 && (
-                                                <p className="harvard-skill-line">
-                                                    <span className="harvard-bold">Habilidades Técnicas: </span>
-                                                    <span className="harvard-regular">{datos.habilidades.join(", ")}</span>
-                                                </p>
-                                            )}
-                                            {tieneIdiomas && (
-                                                <p className="harvard-skill-line">
-                                                    <span className="harvard-bold">Idiomas: </span>
-                                                    <span className="harvard-regular">
-                                                        {datos.idiomas.filter(l => l.idioma).map(l => `${l.idioma}${l.nivel ? ` (${l.nivel})` : ""}`).join(", ")}
-                                                    </span>
-                                                </p>
-                                            )}
-                                        </div>
-                                    </section>
-                                )}
-
-                                {/* Proyectos Destacados — Harvard */}
-                                {tieneProyectos && (
-                                    <section className="harvard-section">
-                                        <h2 className="harvard-section-title">Proyectos Destacados</h2>
-                                        {datos.proyectos.filter(p => p.nombre || p.descripcion).map((proj, pi) => {
-                                            const bullets = proj.descripcion
-                                                ? proj.descripcion.split("\n").map(l => l.trim()).filter(Boolean)
-                                                : [];
-                                            return (
-                                                <div className="harvard-entry" key={pi}>
-                                                    <div className="harvard-entry-row">
-                                                        <span className="harvard-org">{proj.nombre || "Proyecto"}</span>
-                                                        <span className="harvard-date">{proj.periodo || ""}</span>
-                                                    </div>
-                                                    {proj.rol && (
-                                                        <div className="harvard-entry-row">
-                                                            <span className="harvard-sub">{proj.rol}</span>
-                                                        </div>
-                                                    )}
-                                                    {bullets.length > 0 && (
-                                                        <ul className="harvard-bullets">
-                                                            {bullets.map((b, bi) => (
-                                                                <li key={bi}>{b.replace(/^[•\-\*]\s*/, "")}</li>
-                                                            ))}
-                                                        </ul>
-                                                    )}
-                                                </div>
-                                            );
-                                        })}
-                                    </section>
-                                )}
-
-                                {/* Certificaciones — Harvard */}
-                                {tieneCertificaciones && (
-                                    <section className="harvard-section">
-                                        <h2 className="harvard-section-title">Certificaciones y Cursos</h2>
-                                        {datos.certificaciones.filter(c => c.titulo || c.institucion).map((cert, ci) => (
-                                            <div className="harvard-entry" key={ci}>
-                                                <div className="harvard-entry-row">
-                                                    <span className="harvard-org">{cert.titulo || "Certificación"}</span>
-                                                    <span className="harvard-date">{cert.periodo || ""}</span>
-                                                </div>
-                                                {cert.institucion && (
-                                                    <div className="harvard-entry-row">
-                                                        <span className="harvard-sub">{cert.institucion}</span>
-                                                    </div>
-                                                )}
-                                            </div>
-                                        ))}
-                                    </section>
-                                )}
-                            </div>
-                        )}
+                                </div>
+                            ))}
+                        </div>
                     </div>
                 </div>
             </div>

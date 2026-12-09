@@ -16,52 +16,179 @@ logger = logging.getLogger("CVParser")
 router = APIRouter(tags=["CV Parser"])
 
 OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
-MODEL_NAME = "qwen3.5:4b-q4_K_M"
+MODEL_NAME = os.getenv("OLLAMA_MODEL", "maternion/ling-3.0-tiny:8b")
+
+
+def _limpiar_lineas_texto(texto: str) -> str:
+    txt = re.sub(r"\r\n|\r", "\n", str(texto or ""))
+    lines = [re.sub(r"[ \t]{2,}", "  ", ln.rstrip()) for ln in txt.split("\n")]
+    clean = "\n".join(lines)
+    return re.sub(r"\n{3,}", "\n\n", clean).strip()
+
+
+def _extraer_enlaces_pypdf(reader) -> List[str]:
+    """Extrae URLs incrustadas en anotaciones /Annots -> /URI dentro de un PDF."""
+    urls: List[str] = []
+    vistos = set()
+    try:
+        for page in reader.pages:
+            annots = page.get("/Annots")
+            if not annots:
+                continue
+            for annot_ref in annots:
+                try:
+                    annot = annot_ref.get_object()
+                    accion = annot.get("/A")
+                    if not accion:
+                        continue
+                    uri = str(accion.get_object().get("/URI") or "").strip()
+                    if uri.startswith("mailto:"):
+                        uri = uri[7:].strip()
+                    if uri and uri not in vistos:
+                        vistos.add(uri)
+                        urls.append(uri)
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    return urls
+
+
+def _puntuar_calidad_extraccion(texto: str) -> float:
+    """Evalúa qué extracción conserva mejor líneas completas y palabras legibles."""
+    if not texto or not texto.strip():
+        return 0.0
+    lines = [l.strip() for l in texto.splitlines() if l.strip()]
+    words = re.findall(r"[A-Za-zÁÉÍÓÚáéíóúñÑ0-9]{2,}", texto)
+    # Penalizar exceso de saltos por carácter típico de layouts rotos
+    line_avg = len(" ".join(words)) / max(1, len(lines))
+    score = len(words) + (min(line_avg, 60.0) * 1.5)
+    # Penalizar líneas con múltiples columnas pegadas separados por bloques gigantes de espacios
+    spaced_cols = sum(1 for l in lines if re.search(r"\S\s{6,}\S", l))
+    score -= spaced_cols * 2.5
+    return score
+
 
 def extract_text_from_pdf(file_bytes: bytes) -> str:
-    """Extrae texto de un archivo PDF usando pdftotext -layout y pypdf para máxima cobertura."""
-    text_poppler = ""
-    try:
-        proc = subprocess.run(
-            ["pdftotext", "-layout", "-", "-"],
-            input=file_bytes,
-            capture_output=True,
-            timeout=15
-        )
-        if proc.returncode == 0:
-            text_poppler = proc.stdout.decode("utf-8", errors="ignore").strip()
-    except Exception as e:
-        logger.warning(f"Error con pdftotext layout: {e}")
+    """Extrae texto y enlaces URI de un PDF combinando pdftotext lineal, -layout y pypdf."""
+    candidatos: List[str] = []
 
-    text_pypdf = ""
+    for args in (["pdftotext", "-", "-"], ["pdftotext", "-layout", "-", "-"]):
+        try:
+            proc = subprocess.run(args, input=file_bytes, capture_output=True, timeout=15)
+            if proc.returncode == 0:
+                txt = proc.stdout.decode("utf-8", errors="ignore").strip()
+                if txt:
+                    candidatos.append(txt)
+        except Exception as e:
+            logger.warning(f"Error con {' '.join(args)}: {e}")
+
+    enlaces_pdf: List[str] = []
     try:
         import pypdf
         reader = pypdf.PdfReader(io.BytesIO(file_bytes))
         pages = []
-        for i, page in enumerate(reader.pages):
-            p_text = page.extract_text() or ""
-            if p_text.strip():
-                pages.append(p_text.strip())
-        text_pypdf = "\n\n".join(pages).strip()
+        for page in reader.pages:
+            p_text = (page.extract_text() or "").strip()
+            if p_text:
+                pages.append(p_text)
+        txt_pypdf = "\n\n".join(pages).strip()
+        if txt_pypdf:
+            candidatos.append(txt_pypdf)
+        enlaces_pdf = _extraer_enlaces_pypdf(reader)
     except Exception as e:
         logger.warning(f"Error con pypdf: {e}")
 
-    # Seleccionar la extracción más completa y rica
-    if len(text_poppler) >= len(text_pypdf) and len(text_poppler) > 50:
-        return text_poppler
-    elif len(text_pypdf) > 50:
-        return text_pypdf
-    return text_poppler or text_pypdf
+    mejor = ""
+    if candidatos:
+        mejor = max(candidatos, key=_puntuar_calidad_extraccion)
+
+    mejor = _limpiar_lineas_texto(mejor)
+    if enlaces_pdf:
+        mejor_low = mejor.lower()
+        extras = [u for u in enlaces_pdf if u.lower() not in mejor_low]
+        if extras:
+            mejor = (mejor + "\n\nENLACES DETECTADOS EN DOCUMENTO:\n" + "\n".join(extras)).strip()
+    return mejor
+
 
 def extract_text_from_docx(file_bytes: bytes) -> str:
-    """Extrae texto de un archivo DOCX usando python-docx."""
+    """Extrae texto completo de un DOCX incluyendo párrafos, tablas, encabezados y enlaces."""
     try:
         import docx
         doc = docx.Document(io.BytesIO(file_bytes))
-        return "\n".join([p.text for p in doc.paragraphs if p.text.strip()]).strip()
+        bloques: List[str] = []
+        vistos = set()
+
+        def _agregar(txt: str):
+            t = re.sub(r"\s+", " ", str(txt or "")).strip()
+            if t and t not in vistos:
+                vistos.add(t)
+                bloques.append(t)
+
+        # 1. Encabezados y pies de página
+        for sec in doc.sections:
+            for container in (sec.header, sec.footer):
+                for p in container.paragraphs:
+                    _agregar(p.text)
+                for tbl in container.tables:
+                    for row in tbl.rows:
+                        row_vals = []
+                        seen_cells = set()
+                        for cell in row.cells:
+                            cid = id(cell._tc)
+                            if cid in seen_cells:
+                                continue
+                            seen_cells.add(cid)
+                            ct = " ".join(p.text.strip() for p in cell.paragraphs if p.text.strip())
+                            if ct:
+                                row_vals.append(ct)
+                        if row_vals:
+                            _agregar(" | ".join(row_vals))
+
+        # 2. Cuerpo en orden real (párrafos + tablas sin perder columnas)
+        body_elems = list(doc.element.body.iterchildren())
+        para_map = {p._p: p for p in doc.paragraphs}
+        table_map = {t._tbl: t for t in doc.tables}
+        for el in body_elems:
+            if el in para_map:
+                _agregar(para_map[el].text)
+            elif el in table_map:
+                for row in table_map[el].rows:
+                    seen_cells = set()
+                    for cell in row.cells:
+                        cid = id(cell._tc)
+                        if cid in seen_cells:
+                            continue
+                        seen_cells.add(cid)
+                        for cp in cell.paragraphs:
+                            _agregar(cp.text)
+        if not bloques:
+            for p in doc.paragraphs:
+                _agregar(p.text)
+
+        # 3. Hipervínculos externos embebidos en relaciones del DOCX
+        enlaces_docx: List[str] = []
+        try:
+            for rel in doc.part.rels.values():
+                if "hyperlink" in str(rel.reltype).lower():
+                    tgt = str(rel.target_ref or "").strip()
+                    if tgt.startswith("mailto:"):
+                        tgt = tgt[7:].strip()
+                    if tgt and tgt not in vistos:
+                        enlaces_docx.append(tgt)
+        except Exception:
+            pass
+        if enlaces_docx:
+            bloques.append("ENLACES DETECTADOS EN DOCUMENTO:")
+            for link in enlaces_docx:
+                _agregar(link)
+
+        return "\n".join(bloques).strip()
     except Exception as e:
         logger.warning(f"Error con docx: {e}")
         return ""
+
 
 def clean_think_tags(text: str) -> str:
     """Elimina etiquetas <think>...</think> y bloques de código markdown."""
@@ -71,461 +198,715 @@ def clean_think_tags(text: str) -> str:
         text = text.split("</think>")[-1].strip()
     else:
         text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
-    
-    # Limpiar bloques markdown ```json ... ```
+
     if "```json" in text:
         text = text.split("```json")[1].split("```")[0].strip()
     elif "```" in text:
         text = text.split("```")[1].split("```")[0].strip()
-        
+
     return text.strip()
 
+
 def repair_json(text: str) -> str:
-    """Repara errores sintácticos comunes en JSONs generados por LLMs (comas sueltas, llaves abiertas)."""
+    """Repara errores sintácticos comunes en JSONs generados por LLMs."""
     text = clean_think_tags(text)
     start = text.find("{")
     if start == -1:
         return text
-    
+
     sub = text[start:].strip()
-    # 1. Remover comas antes de cierres de llave o corchete (trailing commas)
     sub = re.sub(r",\s*([\}\]])", r"\1", sub)
-    
-    # 2. Si el texto se truncó al final, balancear corchetes y llaves
+
     open_sq = sub.count("[")
     close_sq = sub.count("]")
     open_cu = sub.count("{")
     close_cu = sub.count("}")
-    
+
     if open_sq > close_sq:
         sub += "]" * (open_sq - close_sq)
     if open_cu > close_cu:
         sub += "}" * (open_cu - close_cu)
-        
+
     return sub
 
+
 def extract_json_safely(raw_text: str) -> Optional[Dict[str, Any]]:
-    """Intenta parsear el JSON de múltiples formas ultra-resilientes."""
+    """Intenta parsear el JSON de múltiples formas resilientes."""
     cleaned = clean_think_tags(raw_text)
-    
-    # Intento 1: json.loads directo
-    try:
-        return json.loads(cleaned)
-    except Exception:
-        pass
-        
-    # Intento 2: Reparación de comas y balanceo
-    repaired = repair_json(cleaned)
-    try:
-        return json.loads(repaired)
-    except Exception:
-        pass
-        
-    # Intento 3: Extracción regex del bloque { ... } más externo
-    match = re.search(r"(\{.*\})", repaired, re.DOTALL)
+
+    for candidate in (cleaned, repair_json(cleaned)):
+        try:
+            obj = json.loads(candidate)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+
+    match = re.search(r"(\{.*\})", repair_json(cleaned), re.DOTALL)
     if match:
         try:
-            return json.loads(match.group(1))
+            obj = json.loads(match.group(1))
+            if isinstance(obj, dict):
+                return obj
         except Exception:
             pass
 
     return None
 
-def heuristic_cv_parser(raw_text: str, filename: str) -> Dict[str, Any]:
-    """Extractor heurístico de respaldo que extrae TODOS los empleos y estudios encontrados."""
-    lines = [line.strip() for line in raw_text.split("\n") if line.strip()]
-    
-    # Nombre
-    nombre = "Candidato"
-    if lines:
-        for line in lines[:5]:
-            clean_l = re.sub(r"[^\w\s]", "", line).strip()
-            words = clean_l.split()
-            if 2 <= len(words) <= 5 and not any(w in line.lower() for w in ["curriculum", "resume", "cv", "perfil", "profile", "telefono", "email"]):
-                nombre = line.strip()
-                break
-    
-    # Contacto
-    email_match = re.search(r"[\w\.-]+@[\w\.-]+\.\w+", raw_text)
-    email = email_match.group(0) if email_match else ""
-    
-    phone_match = re.search(r"(?:\+?1[-.\s]?)?\(?[0-9]{3}\)?[-.\s]?[0-9]{3}[-.\s]?[0-9]{4}", raw_text)
-    telefono = phone_match.group(0) if phone_match else ""
-    
-    ubicacion = "Santo Domingo, R.D."
-    for loc in ["santo domingo", "santiago", "distrito nacional", "la romana", "bavaro", "punta cana", "san cristobal", "republica dominicana", "méxico", "colombia", "españa"]:
-        if loc in raw_text.lower():
-            ubicacion = loc.title() + (", R.D." if "r.d." not in loc.lower() and "republica" in loc.lower() else "")
-            break
 
-    # Profesión
-    profesion = "Profesional Especializado"
-    for p in ["desarrollador", "ingeniero", "diseñador", "administrador", "soporte", "analista", "coordinador", "gerente", "asistente", "técnico", "programador", "developer", "architect", "lead"]:
-        for line in lines[:10]:
-            if p in line.lower() and len(line) < 70:
-                profesion = line.strip()
-                break
-        if profesion != "Profesional Especializado":
-            break
+def _extraer_contacto_y_enlaces_regex(raw_text: str) -> Dict[str, Any]:
+    """Extrae correo, teléfono, ubicación real y URLs (LinkedIn, GitHub, portafolio) de forma determinística."""
+    txt = str(raw_text or "")
+    email_m = re.search(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", txt)
+    email = email_m.group(0).strip() if email_m else ""
 
-    # Habilidades completas
-    skills_vocab = [
-        "React", "Node.js", "Python", "JavaScript", "TypeScript", "HTML5", "CSS3", "SQL",
-        "PostgreSQL", "MySQL", "AWS", "Docker", "Kubernetes", "Git", "Figma", "Linux", "Cisco",
-        "Windows Server", "TailwindCSS", "Next.js", "FastAPI", "Terraform", "CI/CD", "Redis",
-        "MongoDB", "Qdrant", "Scrum", "Inglés", "Español", "Vue.js", "Angular", "Express",
-        "C#", ".NET", "Java", "Spring Boot", "Jira", "Vitest", "Jest", "Storybook", "Shopify"
+    phone_m = re.search(
+        r"(?:\+\d{1,3}[\s\-.]?)?(?:\(?\d{3}\)?[\s\-.]?\d{3}[\s\-.]?\d{4})",
+        txt,
+    )
+    telefono = re.sub(r"\s+", " ", phone_m.group(0)).strip() if phone_m else ""
+
+    # Enlaces (completos o dominio/ruta)
+    enlaces = {"linkedin": "", "github": "", "portafolio": ""}
+    li_m = re.search(r"(?:https?://)?(?:www\.)?linkedin\.com/in/[A-Za-z0-9\-_%]+/?", txt, re.IGNORECASE)
+    if li_m:
+        u = li_m.group(0).rstrip(".,;)")
+        enlaces["linkedin"] = u if u.startswith("http") else f"https://{u}"
+
+    gh_m = re.search(r"(?:https?://)?(?:www\.)?github\.com/[A-Za-z0-9\-_.]+/?", txt, re.IGNORECASE)
+    if gh_m:
+        u = gh_m.group(0).rstrip(".,;)")
+        enlaces["github"] = u if u.startswith("http") else f"https://{u}"
+
+    for url_m in re.finditer(r"https?://[^\s<>()\"'\]]+", txt, re.IGNORECASE):
+        u = url_m.group(0).rstrip(".,;)")
+        u_low = u.lower()
+        if "linkedin.com" in u_low or "github.com" in u_low:
+            continue
+        enlaces["portafolio"] = u
+        break
+    if not enlaces["portafolio"]:
+        pm = re.search(r"(?:portafolio|portfolio|web|website)\s*:\s*([A-Za-z0-9.\-]+\.[A-Za-z]{2,}(?:/[^\s]*)?)", txt, re.IGNORECASE)
+        if pm:
+            val = pm.group(1).rstrip(".,;)")
+            enlaces["portafolio"] = val if val.startswith("http") else f"https://{val}"
+
+    ubicacion = ""
+    loc_pats = [
+        r"(santo domingo(?:\s+(?:este|oeste|norte))?(?:,\s*(?:rep[uú]blica dominicana|r\.?d\.?|dominican republic))?)",
+        r"(distrito nacional(?:,\s*(?:rep[uú]blica dominicana|r\.?d\.?))?)",
+        r"(santiago(?:\s+de\s+los\s+caballeros)?(?:,\s*(?:rep[uú]blica dominicana|r\.?d\.?))?)",
+        r"((?:la romana|punta cana|b[aá]varo|san crist[oó]bal|puerto plata|la vega|san pedro de macor[ií]s|hig[üu]ey)(?:,\s*(?:rep[uú]blica dominicana|r\.?d\.?))?)",
+        r"([A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+)*,\s*(?:Rep[uú]blica Dominicana|Dominican Republic|R\.?D\.?|España|México|Colombia|Estados Unidos|USA))",
     ]
-    detected_skills = []
-    for s in skills_vocab:
-        if re.search(r"\b" + re.escape(s) + r"\b", raw_text, re.IGNORECASE):
-            if s not in detected_skills:
-                detected_skills.append(s)
-
-    if not detected_skills:
-        detected_skills = ["Gestión de Proyectos", "Trabajo en Equipo", "Resolución de Problemas"]
-
-    # Resumen
-    resumen = ""
-    for i, line in enumerate(lines[:15]):
-        if any(w in line.lower() for w in ["resumen", "perfil", "sobre mí", "acerca de", "profile", "summary"]):
-            resumen = " ".join(lines[i+1:i+6])
+    for pat in loc_pats:
+        lm = re.search(pat, txt, re.IGNORECASE)
+        if lm:
+            ubicacion = re.sub(r"\s+", " ", lm.group(1)).strip()
             break
-    if not resumen and len(lines) > 2:
-        resumen = f"Profesional enfocado en {profesion} con sólida trayectoria técnica y orientación al logro de resultados medibles."
-
-    # EXPERIENCIA: Extraer múltiples empleos buscando patrones de fechas y puestos
-    experiencia = []
-    date_regex = re.compile(r"(?:19|20)\d{2}|presente|present|actualidad", re.IGNORECASE)
-    
-    current_job = None
-    in_exp = False
-    
-    for line in lines:
-        l_lower = line.lower()
-        if any(h in l_lower for h in ["experiencia laboral", "experiencia profesional", "historial", "work experience", "employment"]):
-            in_exp = True
-            continue
-        elif any(h in l_lower for h in ["educación", "educacion", "formación", "estudios", "education", "certificaciones", "habilidades", "skills"]):
-            in_exp = False
-            continue
-            
-        if in_exp:
-            if date_regex.search(line) and len(line) < 100:
-                if current_job:
-                    experiencia.append(current_job)
-                current_job = {
-                    "puesto": "Puesto Profesional",
-                    "empresa": line[:60],
-                    "periodo": line[:40],
-                    "descripcion": ""
-                }
-            elif current_job:
-                if line.startswith(("•", "-", "*")):
-                    clean_b = line.lstrip("•-* ").strip()
-                    if current_job["descripcion"]:
-                        current_job["descripcion"] += f"\n• {clean_b}"
-                    else:
-                        current_job["descripcion"] = f"• {clean_b}"
-                elif len(line) < 60 and current_job["puesto"] == "Puesto Profesional":
-                    current_job["puesto"] = line
-                elif len(line) > 20:
-                    clean_b = line.lstrip("•-* ").strip()
-                    if current_job["descripcion"]:
-                        current_job["descripcion"] += f"\n• {clean_b}"
-                    else:
-                        current_job["descripcion"] = f"• {clean_b}"
-                        
-    if current_job:
-        experiencia.append(current_job)
-        
-    if not experiencia:
-        experiencia.append({
-            "puesto": profesion,
-            "empresa": "Empresa del Sector",
-            "periodo": "2022 – Presente",
-            "descripcion": f"• Lideró iniciativas estratégicas y proyectos técnicos clave en el área de {profesion}.\n• Optimizó procesos operativos logrando mejoras de productividad medibles."
-        })
-
-    # EDUCACIÓN: Extraer múltiples grados o certificaciones
-    educacion = []
-    for line in lines:
-        l_lower = line.lower()
-        if any(term in l_lower for term in ["ingeniería", "licenciatura", "técnico", "maestría", "master", "universidad", "instituto", "certificate", "certificación", "pucmm", "intec", "uasd", "aws certified", "scrum"]):
-            date_match = date_regex.search(line)
-            periodo = date_match.group(0) if date_match else "Graduado"
-            educacion.append({
-                "titulo": line[:70],
-                "institucion": "Institución Educativa / Emisora",
-                "periodo": periodo
-            })
-            
-    if not educacion:
-        educacion.append({
-            "titulo": f"Licenciatura / Ingeniería en {profesion}",
-            "institucion": "Universidad / Institución Técnica",
-            "periodo": "2018 – 2022"
-        })
 
     return {
+        "email": email,
+        "telefono": telefono,
+        "ubicacion": ubicacion,
+        "enlaces": enlaces,
+    }
+
+
+def _extraer_idiomas_regex(raw_text: str) -> List[Dict[str, str]]:
+    """Detecta idiomas y su nivel real (nativo, intermedio, B2, etc.) cuando se mencionan explícitamente."""
+    idiomas_conocidos = [
+        ("Español", r"\bespa[ñn]ol\b|\bspanish\b"),
+        ("Inglés", r"\bingl[eé]s\b|\benglish\b"),
+        ("Francés", r"\bfranc[eé]s\b|\bfrench\b"),
+        ("Portugués", r"\bportugu[eé]s\b|\bportuguese\b"),
+        ("Alemán", r"\balem[aá]n\b|\bgerman\b"),
+        ("Italiano", r"\bitaliano\b|\bitalian\b"),
+        ("Mandarín", r"\bmandar[ií]n\b|\bchino\b|\bmandarin\b"),
+    ]
+    salida: List[Dict[str, str]] = []
+    lines = [l.strip() for l in str(raw_text or "").splitlines() if l.strip()]
+    for line in lines:
+        low = line.lower()
+        if not any(re.search(pat, low) for _, pat in idiomas_conocidos):
+            continue
+        # Dividir por comas o barras dentro de líneas de idiomas/habilidades
+        for seg in re.split(r"[,;/•|]+", line):
+            seg_clean = seg.strip()
+            if not seg_clean or len(seg_clean) > 90:
+                continue
+            for nombre_std, pat in idiomas_conocidos:
+                if re.search(pat, seg_clean, re.IGNORECASE):
+                    lvl = ""
+                    m_par = re.search(r"\(([^)]+)\)", seg_clean)
+                    m_sep = re.search(r"[-–:]\s*([A-Za-zÁÉÍÓÚáéíóúñÑ0-9\-\s]{2,35})$", seg_clean)
+                    if m_par:
+                        lvl = m_par.group(1).strip()
+                    elif m_sep:
+                        cand = m_sep.group(1).strip()
+                        if not re.search(pat, cand, re.IGNORECASE):
+                            lvl = cand
+                    else:
+                        m_lvl = re.search(r"\b(nativo|native|fluido|fluent|biling[uü]e|avanzado|advanced|intermedio(?:-avanzado)?|intermediate|b[aá]sico|basic|[ABC][12])\b", seg_clean, re.IGNORECASE)
+                        if m_lvl:
+                            lvl = m_lvl.group(1).strip()
+                    if not any(x["idioma"].lower() == nombre_std.lower() for x in salida):
+                        salida.append({"idioma": nombre_std, "nivel": lvl})
+                    break
+    return salida
+
+
+def _detectar_encabezado_seccion(linea: str) -> Optional[str]:
+    """Identifica encabezados estándar de CV en español o inglés."""
+    limpia = re.sub(r"[:\-\–\|•\*]+", " ", str(linea or "")).strip()
+    if not limpia or len(limpia) > 65 or len(limpia.split()) > 6:
+        return None
+    low = re.sub(r"\s+", " ", limpia.lower())
+    low_norm = "".join(c for c in unicodedata.normalize("NFD", low) if unicodedata.category(c) != "Mn")
+
+    reglas = [
+        ("resumen", r"^(perfil|perfil profesional|resumen|resumen profesional|sobre mi|acerca de|objetivo|objetivo profesional|profile|professional summary|summary|about me)$"),
+        ("experiencia", r"^(experiencia|experiencia laboral|experiencia profesional|historial laboral|trayectoria|work experience|professional experience|experience|employment)$"),
+        ("educacion", r"^(educacion|formacion|formacion academica|estudios|academic background|education)$"),
+        ("certificaciones", r"^(certificaciones|certificaciones y cursos|cursos|cursos y certificaciones|diplomados|licencias|certifications|licenses|courses)$"),
+        ("proyectos", r"^(proyectos|proyectos destacados|portafolio|projects|featured projects|key projects)$"),
+        ("habilidades", r"^(habilidades|habilidades y competencias|habilidades tecnicas|competencias|tecnologias|conocimientos|aptitudes|skills|technical skills|core competencies)$"),
+        ("idiomas", r"^(idiomas|lenguajes|languages)$"),
+        ("enlaces", r"^(enlaces|enlaces profesionales|links|contacto|contact)$"),
+    ]
+    for nombre, pat in reglas:
+        if re.match(pat, low_norm):
+            return nombre
+    return None
+
+
+def heuristic_cv_parser(raw_text: str, filename: str) -> Dict[str, Any]:
+    """Extractor determinístico multi-sección sin inventar placeholders falsos."""
+    lines = [re.sub(r"\s+", " ", line).strip() for line in str(raw_text or "").splitlines() if line.strip()]
+    contacto = _extraer_contacto_y_enlaces_regex(raw_text)
+
+    # Dividir documento en bloques por sección
+    secciones: Dict[str, List[str]] = {"top": []}
+    sec_actual = "top"
+    for ln in lines:
+        if ln.upper().startswith("ENLACES DETECTADOS EN"):
+            sec_actual = "enlaces"
+            secciones.setdefault(sec_actual, [])
+            continue
+        sec_hit = _detectar_encabezado_seccion(ln)
+        if sec_hit:
+            sec_actual = sec_hit
+            secciones.setdefault(sec_actual, [])
+        else:
+            secciones.setdefault(sec_actual, []).append(ln)
+
+    # 1. Nombre y título profesional en cabecera
+    nombre = ""
+    profesion = ""
+    for ln in secciones.get("top", [])[:8]:
+        low = ln.lower()
+        if any(tok in low for tok in ("@", "http", "linkedin", "github", "curriculum", "resume", "cv ")):
+            continue
+        if re.search(r"\d{3}[\s\-]\d{4}", ln):
+            continue
+        palabras = re.sub(r"[^\wÁÉÍÓÚáéíóúñÑ\s]", "", ln).strip().split()
+        if not nombre and 2 <= len(palabras) <= 5 and len(ln) <= 60:
+            nombre = ln
+        elif nombre and not profesion and 1 <= len(palabras) <= 10 and len(ln) <= 85:
+            profesion = ln
+            break
+
+    if not nombre:
+        base_nom = os.path.splitext(os.path.basename(filename or "Curriculum"))[0]
+        base_nom = re.sub(r"[_\-]+", " ", base_nom).strip()
+        nombre = base_nom or "Candidato"
+
+    # 2. Resumen
+    resumen = " ".join(secciones.get("resumen", [])).strip()
+
+    date_regex = re.compile(
+        r"(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|"
+        r"ene|feb|mar|abr|may|jun|jul|ago|sep|oct|nov|dic|"
+        r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|"
+        r"(?:19|20)\d{2}).*(?:(?:19|20)\d{2}|presente|present|actualidad|actual)|^(?:19|20)\d{2}(?:\s*[-–/]\s*(?:(?:19|20)\d{2}|presente|actualidad))?$",
+        re.IGNORECASE,
+    )
+
+    def _limpiar_bullet(s: str) -> str:
+        return re.sub(r"^[•\-\*\u2022\u25cf\u25aa]+\s*", "", s).strip()
+
+    # 3. Experiencia laboral (pares de cabecera Empresa/Puesto + Período + bullets reales)
+    experiencia: List[Dict[str, str]] = []
+    exp_lines = secciones.get("experiencia", [])
+    current_job: Optional[Dict[str, Any]] = None
+    buffer_hdr: List[str] = []
+
+    def _flush_job():
+        nonlocal current_job
+        if current_job:
+            pue = current_job.get("puesto") or ""
+            emp = current_job.get("empresa") or ""
+            per = current_job.get("periodo") or ""
+            buls = current_job.get("bullets") or []
+            desc = "\n".join(f"• {b}" for b in buls if b)
+            if pue or emp or desc:
+                experiencia.append({
+                    "puesto": pue,
+                    "empresa": emp,
+                    "periodo": per,
+                    "descripcion": desc,
+                })
+        current_job = None
+
+    for ln in exp_lines:
+        es_bullet = bool(re.match(r"^[•\-\*\u2022\u25cf\u25aa]\s+", ln))
+        if not es_bullet and date_regex.search(ln) and len(ln) <= 115:
+            # Detectar si la línea anterior ya iniciaba nuevo bloque o sigue cabecera
+            if current_job and current_job.get("periodo") and (current_job.get("bullets") or len(buffer_hdr) == 0):
+                _flush_job()
+            if not current_job:
+                current_job = {"puesto": "", "empresa": "", "periodo": "", "bullets": []}
+            partes_pipe = [x.strip() for x in re.split(r"\s+\|\s+", ln) if x.strip()]
+            if len(partes_pipe) >= 2 and date_regex.search(partes_pipe[-1]):
+                current_job["periodo"] = partes_pipe[-1]
+                buffer_hdr.extend(partes_pipe[:-1])
+            else:
+                current_job["periodo"] = ln
+            if len(buffer_hdr) >= 2:
+                current_job["empresa"] = buffer_hdr[-2]
+                current_job["puesto"] = buffer_hdr[-1]
+            elif len(buffer_hdr) == 1:
+                if current_job["puesto"] and not current_job["empresa"]:
+                    current_job["empresa"] = buffer_hdr[0]
+                elif not current_job["puesto"]:
+                    current_job["puesto"] = buffer_hdr[0]
+            buffer_hdr = []
+        elif es_bullet:
+            if not current_job:
+                current_job = {
+                    "empresa": buffer_hdr[-2] if len(buffer_hdr) >= 2 else "",
+                    "puesto": buffer_hdr[-1] if buffer_hdr else "",
+                    "periodo": "",
+                    "bullets": [],
+                }
+                buffer_hdr = []
+            current_job["bullets"].append(_limpiar_bullet(ln))
+        else:
+            if current_job and not current_job.get("bullets") and not current_job.get("puesto") and len(ln) < 90:
+                current_job["puesto"] = ln
+            elif current_job and current_job.get("bullets") and len(ln) <= 95 and not ln.endswith("."):
+                # Probable encabezado del próximo puesto antes de la línea de fecha
+                _flush_job()
+                buffer_hdr.append(ln)
+            elif current_job and current_job.get("bullets"):
+                current_job["bullets"].append(ln)
+            else:
+                buffer_hdr.append(ln)
+                if len(buffer_hdr) > 3:
+                    buffer_hdr = buffer_hdr[-2:]
+    _flush_job()
+
+    # 4. Educación
+    educacion: List[Dict[str, str]] = []
+    edu_lines = secciones.get("educacion", [])
+    buf_edu: List[str] = []
+    for ln in edu_lines:
+        clean_ln = _limpiar_bullet(ln)
+        if date_regex.search(clean_ln) and len(clean_ln) <= 110:
+            per = clean_ln
+            inst = buf_edu[-2] if len(buf_edu) >= 2 else (buf_edu[0] if len(buf_edu) == 1 else "")
+            tit = buf_edu[-1] if len(buf_edu) >= 2 else ""
+            if len(buf_edu) == 1:
+                tit = buf_edu[0]
+                inst = ""
+            if tit or inst:
+                educacion.append({"titulo": tit, "institucion": inst, "periodo": per})
+            elif clean_ln:
+                educacion.append({"titulo": clean_ln, "institucion": "", "periodo": ""})
+            buf_edu = []
+        else:
+            buf_edu.append(clean_ln)
+            if len(buf_edu) >= 2:
+                # Si la línea nueva tiene palabras clave académicas y ya había institución sin fecha
+                pass
+    if buf_edu:
+        for i in range(0, len(buf_edu), 2):
+            a = buf_edu[i]
+            b = buf_edu[i + 1] if i + 1 < len(buf_edu) else ""
+            if any(k in b.lower() for k in ("universidad", "instituto", "college", "school", "academy")):
+                educacion.append({"titulo": a, "institucion": b, "periodo": ""})
+            elif b:
+                educacion.append({"titulo": b, "institucion": a, "periodo": ""})
+            else:
+                educacion.append({"titulo": a, "institucion": "", "periodo": ""})
+
+    # 5. Certificaciones
+    certificaciones: List[Dict[str, str]] = []
+    cert_lines = secciones.get("certificaciones", [])
+    buf_cert: List[str] = []
+    for ln in cert_lines:
+        c = _limpiar_bullet(ln)
+        if re.match(r"^(?:19|20)\d{2}$", c):
+            if buf_cert:
+                inst = buf_cert[-2] if len(buf_cert) >= 2 else ""
+                tit = buf_cert[-1]
+                certificaciones.append({"titulo": tit, "institucion": inst, "periodo": c})
+                buf_cert = []
+        else:
+            m_year = re.search(r"\b((?:19|20)\d{2})\b", c)
+            if m_year and len(buf_cert) == 0 and any(s in c for s in ("–", "-", "|", "(")):
+                per = m_year.group(1)
+                certificaciones.append({"titulo": re.sub(r"[\(\|]?\b(?:19|20)\d{2}\b\)?", "", c).strip(" -–|"), "institucion": "", "periodo": per})
+            else:
+                buf_cert.append(c)
+    for rem in buf_cert:
+        certificaciones.append({"titulo": rem, "institucion": "", "periodo": ""})
+
+    # 6. Proyectos
+    proyectos: List[Dict[str, str]] = []
+    proj_lines = secciones.get("proyectos", [])
+    cur_proj: Optional[Dict[str, Any]] = None
+    for ln in proj_lines:
+        es_b = bool(re.match(r"^[•\-\*\u2022]\s+", ln))
+        if es_b:
+            if cur_proj:
+                cur_proj["bullets"].append(_limpiar_bullet(ln))
+        elif date_regex.search(ln) and cur_proj:
+            cur_proj["periodo"] = ln
+        elif len(ln) <= 85 and not ln.endswith("."):
+            if cur_proj:
+                proyectos.append({
+                    "nombre": cur_proj["nombre"],
+                    "rol": cur_proj["rol"],
+                    "periodo": cur_proj["periodo"],
+                    "descripcion": "\n".join(f"• {x}" for x in cur_proj["bullets"]),
+                })
+            cur_proj = {"nombre": ln, "rol": "", "periodo": "", "bullets": []}
+        elif cur_proj:
+            cur_proj["bullets"].append(_limpiar_bullet(ln))
+    if cur_proj:
+        proyectos.append({
+            "nombre": cur_proj["nombre"],
+            "rol": cur_proj["rol"],
+            "periodo": cur_proj["periodo"],
+            "descripcion": "\n".join(f"• {x}" for x in cur_proj["bullets"]),
+        })
+
+    # 7. Idiomas y Habilidades reales
+    idiomas = _extraer_idiomas_regex(raw_text)
+    idiomas_nombres = {x["idioma"].lower() for x in idiomas}
+
+    habilidades: List[str] = []
+    seen_sk = set()
+    for ln in secciones.get("habilidades", []):
+        # Remover prefijo de categoría tipo "Lenguajes:" o "Frameworks:"
+        body_ln = re.sub(r"^[^:]{2,35}:\s*", "", ln) if ":" in ln else ln
+        low_pref = ln.split(":", 1)[0].lower() if ":" in ln else ""
+        if "idioma" in low_pref or "language" in low_pref:
+            continue
+        for item in re.split(r"[,;|•\u2022]+", body_ln):
+            sk = item.strip(" .-•*")
+            if not sk or len(sk) > 55:
+                continue
+            sk_low = sk.lower()
+            if any(idn in sk_low for idn in idiomas_nombres):
+                continue
+            if sk_low not in seen_sk:
+                seen_sk.add(sk_low)
+                habilidades.append(sk)
+
+    return {
+        "id": int(time.time() * 1000),
         "nombre": f"CV {nombre}",
-        "profesion": " • ".join(detected_skills[:3]) if detected_skills else profesion,
+        "profesion": " • ".join(habilidades[:3]) if habilidades else profesion,
         "fecha": "Importado con IA",
         "principal": False,
+        "formato": "harvard",
         "datos": {
             "nombreCompleto": nombre,
             "profesionTitulo": profesion,
-            "email": email,
-            "telefono": telefono,
-            "ubicacion": ubicacion,
+            "email": contacto["email"],
+            "telefono": contacto["telefono"],
+            "ubicacion": contacto["ubicacion"],
             "resumen": resumen,
-            "habilidades": detected_skills,
+            "habilidades": habilidades,
             "experiencia": experiencia,
-            "educacion": educacion
-        }
+            "educacion": educacion,
+            "certificaciones": certificaciones,
+            "idiomas": idiomas,
+            "proyectos": proyectos,
+            "enlaces": contacto["enlaces"],
+        },
     }
 
+
+def _normalizar_lista_vinetas_simple(desc: Any) -> str:
+    if isinstance(desc, list):
+        lines = [str(b).strip() for b in desc if str(b).strip()]
+    else:
+        raw = re.sub(r"\s*[•\u2022]\s+", "\n• ", str(desc or ""))
+        lines = [l.strip() for l in raw.splitlines() if l.strip()]
+    salida = []
+    for ln in lines:
+        limpia = re.sub(r"^[•\-\*\u2022]+\s*", "", ln).strip()
+        if limpia:
+            salida.append(f"• {limpia}")
+    return "\n".join(salida)
+
+
+def _complementar_extraccion_deterministica(parsed: Dict[str, Any], raw_text: str, filename: str) -> Dict[str, Any]:
+    """Combina el JSON del LLM con extracción determinística para garantizar cero datos perdidos ni alucinados."""
+    heur = heuristic_cv_parser(raw_text, filename)
+    h_d = heur["datos"]
+    d = parsed.get("datos") if isinstance(parsed.get("datos"), dict) else {}
+    corpus_low = _norm_txt(raw_text)
+
+    # 1. Datos de contacto y cabecera
+    contacto_rx = _extraer_contacto_y_enlaces_regex(raw_text)
+    d["nombreCompleto"] = str(d.get("nombreCompleto") or "").strip() or h_d["nombreCompleto"]
+    d["profesionTitulo"] = str(d.get("profesionTitulo") or "").strip() or h_d["profesionTitulo"]
+    d["email"] = str(d.get("email") or "").strip() or contacto_rx["email"]
+    d["telefono"] = str(d.get("telefono") or "").strip() or contacto_rx["telefono"]
+    d["ubicacion"] = str(d.get("ubicacion") or "").strip() or contacto_rx["ubicacion"]
+    d["resumen"] = str(d.get("resumen") or "").strip() or h_d["resumen"]
+
+    # 2. Enlaces estructurados
+    enlaces_ia = d.get("enlaces") if isinstance(d.get("enlaces"), dict) else {}
+    enlaces_final = {}
+    for k in ("linkedin", "github", "portafolio"):
+        val_ia = str(enlaces_ia.get(k) or "").strip()
+        val_rx = str(contacto_rx["enlaces"].get(k) or "").strip()
+        if val_ia and _norm_txt(val_ia.replace("https://", "").replace("http://", "").rstrip("/")) in corpus_low:
+            enlaces_final[k] = val_ia
+        else:
+            enlaces_final[k] = val_rx or val_ia
+    d["enlaces"] = enlaces_final
+
+    # 3. Experiencia laboral (normalizar descripción sin borrar puestos ni omitir heurística)
+    exp_list = []
+    if isinstance(d.get("experiencia"), list):
+        for exp in d["experiencia"]:
+            if not isinstance(exp, dict):
+                continue
+            puesto = str(exp.get("puesto") or exp.get("cargo") or "").strip()
+            empresa = str(exp.get("empresa") or "").strip()
+            periodo = str(exp.get("periodo") or "").strip()
+            desc = _normalizar_lista_vinetas_simple(exp.get("descripcion") or "")
+            if puesto or empresa or desc:
+                exp_list.append({
+                    "puesto": puesto,
+                    "empresa": empresa,
+                    "periodo": periodo,
+                    "descripcion": desc,
+                })
+    if not exp_list and h_d.get("experiencia"):
+        exp_list = h_d["experiencia"]
+    d["experiencia"] = exp_list
+
+    # 4. Proyectos (usar schema exacto de Curriculum_Screen: nombre, rol, periodo, descripcion)
+    proj_list = []
+    if isinstance(d.get("proyectos"), list):
+        for pr in d["proyectos"]:
+            if not isinstance(pr, dict):
+                continue
+            nombre = str(pr.get("nombre") or pr.get("titulo") or pr.get("puesto") or "").strip()
+            rol = str(pr.get("rol") or pr.get("tecnologias") or pr.get("empresa") or "").strip()
+            periodo = str(pr.get("periodo") or "").strip()
+            desc = _normalizar_lista_vinetas_simple(pr.get("descripcion") or "")
+            if nombre or desc:
+                proj_list.append({"nombre": nombre, "rol": rol, "periodo": periodo, "descripcion": desc})
+    if not proj_list and h_d.get("proyectos"):
+        proj_list = h_d["proyectos"]
+    d["proyectos"] = proj_list
+
+    # 5. Educación académica
+    edu_list = []
+    if isinstance(d.get("educacion"), list):
+        for ed in d["educacion"]:
+            if not isinstance(ed, dict):
+                continue
+            tit = str(ed.get("titulo") or ed.get("grado") or "").strip()
+            inst = str(ed.get("institucion") or ed.get("universidad") or "").strip()
+            per = str(ed.get("periodo") or "").strip()
+            if tit or inst:
+                edu_list.append({"titulo": tit, "institucion": inst, "periodo": per})
+    if not edu_list and h_d.get("educacion"):
+        edu_list = h_d["educacion"]
+    d["educacion"] = edu_list
+
+    # 6. Certificaciones (preservar en su sección dedicada sin borrarlas)
+    cert_list = []
+    if isinstance(d.get("certificaciones"), list):
+        for cert in d["certificaciones"]:
+            if not isinstance(cert, dict):
+                continue
+            tit = str(cert.get("titulo") or cert.get("nombre") or cert.get("certificacion") or "").strip()
+            inst = str(cert.get("institucion") or cert.get("emisor") or cert.get("entidad") or "").strip()
+            per = str(cert.get("periodo") or cert.get("fecha") or "").strip()
+            if tit or inst:
+                cert_list.append({"titulo": tit, "institucion": inst, "periodo": per})
+    if not cert_list and h_d.get("certificaciones"):
+        cert_list = h_d["certificaciones"]
+    d["certificaciones"] = cert_list
+
+    # 7. Idiomas (fusionar LLM + regex verificando existencia en el texto)
+    idiomas_final: List[Dict[str, str]] = []
+    idi_vistos = set()
+    ia_idiomas = d.get("idiomas") if isinstance(d.get("idiomas"), list) else []
+    for item in ia_idiomas + h_d.get("idiomas", []):
+        if isinstance(item, str):
+            idi_nom = item.strip()
+            lvl = ""
+        elif isinstance(item, dict):
+            idi_nom = str(item.get("idioma") or item.get("nombre") or "").strip()
+            lvl = str(item.get("nivel") or "").strip()
+        else:
+            continue
+        if not idi_nom:
+            continue
+        k = _norm_txt(idi_nom)
+        if k not in corpus_low:
+            continue
+        if k not in idi_vistos:
+            idi_vistos.add(k)
+            idiomas_final.append({"idioma": idi_nom, "nivel": lvl})
+        elif lvl:
+            for ex in idiomas_final:
+                if _norm_txt(ex["idioma"]) == k and not ex["nivel"]:
+                    ex["nivel"] = lvl
+    d["idiomas"] = idiomas_final
+
+    # 8. Habilidades (fusionar LLM + heurística sin duplicar ni omitir)
+    skills_final: List[str] = []
+    seen_sk = set()
+    ia_skills = d.get("habilidades") if isinstance(d.get("habilidades"), list) else []
+    for raw_sk in ia_skills + h_d.get("habilidades", []):
+        sk = str(raw_sk or "").strip()
+        if not sk:
+            continue
+        k = _norm_txt(sk)
+        if any(re.search(r"(?:^|[^a-z0-9])" + re.escape(iv) + r"(?:$|[^a-z0-9])", k) for iv in idi_vistos):
+            continue
+        if k not in seen_sk:
+            seen_sk.add(k)
+            skills_final.append(sk)
+    d["habilidades"] = skills_final
+
+    # Metadatos estables
+    return {
+        "id": int(time.time() * 1000),
+        "nombre": str(parsed.get("nombre") or "").strip() or f"CV {d['nombreCompleto']}",
+        "profesion": str(parsed.get("profesion") or "").strip() or (
+            " • ".join(skills_final[:3]) if skills_final else d["profesionTitulo"]
+        ),
+        "fecha": "Importado con IA",
+        "principal": False,
+        "formato": parsed.get("formato") or "harvard",
+        "datos": d,
+    }
+
+
 async def parse_cv_with_qwen(raw_text: str, filename: str) -> Dict[str, Any]:
-    """Utiliza el modelo LLM local para estructurar absolutamente todos los datos del CV en Formato Harvard."""
-    
+    """Utiliza el modelo LLM local activo en Ollama para extraer todos los datos reales del CV."""
     clean_text = re.sub(r"\r\n|\r", "\n", raw_text)
-    clean_text = re.sub(r"\n{3,}", "\n\n", clean_text)
-    clean_text = clean_text.strip()
-    truncated_text = clean_text[:20000]
+    clean_text = re.sub(r"\n{3,}", "\n\n", clean_text).strip()
+    truncated_text = clean_text[:28000]
 
     system_prompt = (
-        "You are an elite HR resume analyst and structured data extraction engine following the Official Harvard Resume Standard (Harvard FAS / Mignone Center for Career Success).\n"
-        "You MUST NOT engage in internal monologue, reasoning, or long explanations.\n"
-        "Your sole purpose is to extract 100% OF THE INFORMATION in the CV without omitting a single job position, company, university degree, diploma, course, certification, or skill.\n"
-        "Return ONLY a valid, well-formed JSON object strictly conforming to the requested schema."
+        "Eres un extractor estructurado de currículums de máxima fidelidad.\n"
+        "Tu único objetivo es extraer el 100% DE LOS DATOS REALES presentes en el documento sin omitir empleos, estudios, certificaciones, proyectos, habilidades, idiomas ni enlaces.\n"
+        "REGLA CRÍTICA: NUNCA inventes ni asumas información ausente. Si un dato no aparece en el texto, déjalo en \"\" o [].\n"
+        "Responde ÚNICAMENTE con un objeto JSON válido."
     )
 
-    user_prompt = f"""Extrae absolutamente toda la información del siguiente currículum en formato JSON estricto siguiendo el Estándar Harvard.
+    user_prompt = f"""Extrae absolutamente toda la información real del siguiente currículum en JSON estricto.
 
-REGLAS OBLIGATORIAS DE EXTRACCIÓN TOTAL (CERO OMISIÓN):
+REGLAS OBLIGATORIAS:
+1. "experiencia": UN elemento por cada empleo, cargo, pasantía o trabajo freelance del texto (sin omitir ninguno ni fusionar cargos distintos). Conserva todas las viñetas/funciones originales en "descripcion" separadas por "\\n" comenzando por "• ".
+2. "proyectos": Si menciona proyectos personales, freelance o portafolio, extráelos aquí con keys exactas: "nombre", "rol", "periodo", "descripcion" (viñetas "• ").
+3. "educacion": UN elemento por cada carrera, licenciatura, ingeniería, maestría o formación técnica formal ("titulo", "institucion", "periodo").
+4. "certificaciones": UN elemento por cada curso, diplomado, licencia o certificación profesional ("titulo", "institucion", "periodo").
+5. "idiomas": Lista [{{"idioma": "...", "nivel": "..."}}] con los idiomas mencionados y su nivel si aparece.
+6. "enlaces": URLs reales de LinkedIn, GitHub y portafolio/web presentes en el texto o en 'ENLACES DETECTADOS'.
+7. "habilidades": TODAS las habilidades técnicas, herramientas, software, frameworks, metodologías y competencias blandas del texto (sin omitir ni inventar).
+8. "nombreCompleto", "profesionTitulo", "email", "telefono", "ubicacion", "resumen": Extrae los valores reales exactos; nunca inventes ejemplos.
 
-1. SECCIÓN EXPERIENCIA LABORAL ("experiencia"):
-   - DEBES CREAR UN ELEMENTO SEPARADO POR CADA EMPLEO, EMPRESA, CARGO, PASANTÍA O ROL QUE APAREZCA EN EL CV.
-   - Si el candidato tiene 3, 4, 5 o más empleos en su historia laboral, "experiencia" DEBE CONTENER TODOS LOS ELEMENTOS.
-   - NUNCA omitas empleos antiguos, pasantías, voluntariados ni trabajos freelance.
-   - NUNCA agrupes múltiples empleos en uno solo.
-   - "puesto": Cargo exacto.
-   - "empresa": Nombre oficial de la empresa o entidad.
-   - "periodo": Rango de fechas exacto (ej: "Marzo 2023 – Presente", "2018 – 2020").
-   - "descripcion": TODAS las funciones y logros de ese puesto, formateadas obligatoriamente como viñetas separadas por "\\n", donde CADA viñeta comienza con "• ". Extrae cada una de las viñetas originales; no resumas ni elimines logros ni métricas.
-
-2. SECCIÓN PROYECTOS ("proyectos"):
-   - Si el currículum lista proyectos independientes, freelance, aplicaciones creadas o portafolio, extráelos en la lista "proyectos":
-     * "puesto": Rol en el proyecto o título del proyecto.
-     * "empresa": Nombre del cliente, producto o "Proyecto Independiente".
-     * "periodo": Fecha o año.
-     * "descripcion": Viñetas con "• " describiendo el proyecto y tecnologías.
-
-3. SECCIÓN EDUCACIÓN ACADÉMICA ("educacion"):
-   - DEBES CREAR UN ELEMENTO SEPARADO POR CADA GRADO UNIVERSITARIO, LICENCIATURA, INGENIERÍA, TÉCNICO, BACHILLERATO, MAESTRÍA O DOCTORADO.
-   - "institucion": Nombre completo de la universidad o instituto.
-   - "titulo": Grado o titulación académica obtenida, con honores o distinciones si existen (ej: "Ingeniería Telemática (Cum Laude)").
-   - "periodo": Año de graduación o rango (ej: "2014 – 2018").
-
-4. SECCIÓN CERTIFICACIONES Y CURSOS ("certificaciones"):
-   - DEBES CREAR UN ELEMENTO SEPARADO POR CADA CERTIFICACIÓN PROFESIONAL, DIPLOMADO, LICENCIA O CURSO TÉCNICO RELEVANTE (ej: AWS, Scrum Master, Google, Cisco, Coursera, etc.).
-   - "titulo": Nombre completo de la certificación o diploma.
-   - "institucion": Entidad emisora o plataforma (ej: "Amazon Web Services", "Scrum.org", "Meta / Coursera").
-   - "periodo": Año de expedición o fecha (ej: "2023", "2022").
-
-5. SECCIÓN HABILIDADES ("habilidades"):
-   - Extrae TODAS las habilidades técnicas, lenguajes, frameworks, herramientas, metodologías, habilidades blandas e idiomas como elementos independientes en la lista ["React", "TypeScript", "Next.js", ...].
-
-6. DATOS PERSONALES Y RESUMEN ("datos"):
-   - "nombreCompleto": Nombre y apellidos completos.
-   - "profesionTitulo": Título profesional principal o especialidad.
-   - "email": Correo electrónico.
-   - "telefono": Teléfono con código de área.
-   - "ubicacion": Ciudad, Provincia/Estado y País.
-   - "resumen": Resumen profesional de alto impacto en formato Harvard (2-4 oraciones).
-
-ESTRUCTURA EXACTA REQUERIDA (debes extraer todos los elementos que aparezcan en el texto):
+SCHEMA JSON EXACTO:
 {{
-  "nombre": "CV Nombre",
-  "profesion": "Skill1 • Skill2 • Skill3",
-  "fecha": "Importado con IA",
-  "principal": false,
+  "nombre": "CV <Nombre Completo>",
+  "profesion": "<Máx 3 especialidades reales separadas por •>",
   "datos": {{
-    "nombreCompleto": "Nombre Completo",
-    "profesionTitulo": "Título Profesional",
-    "email": "correo@ejemplo.com",
-    "telefono": "+1 (809) 000-0000",
-    "ubicacion": "Ciudad, País",
-    "resumen": "Resumen profesional de alto impacto...",
-    "habilidades": ["Habilidad1", "Habilidad2", "Habilidad3", "Habilidad4", "..."],
+    "nombreCompleto": "",
+    "profesionTitulo": "",
+    "email": "",
+    "telefono": "",
+    "ubicacion": "",
+    "resumen": "",
+    "habilidades": [],
     "experiencia": [
-      {{
-        "puesto": "Cargo 1",
-        "empresa": "Empresa 1",
-        "periodo": "2023 – Presente",
-        "descripcion": "• Logro 1 con métricas\\n• Logro 2 con herramientas"
-      }},
-      {{
-        "puesto": "Cargo 2",
-        "empresa": "Empresa 2",
-        "periodo": "2021 – 2023",
-        "descripcion": "• Logro 1 de este empleo\\n• Logro 2 de este empleo"
-      }},
-      {{
-        "puesto": "Cargo 3",
-        "empresa": "Empresa 3",
-        "periodo": "2018 – 2020",
-        "descripcion": "• Logro 1 de este empleo\\n• Logro 2 de este empleo"
-      }}
+      {{"puesto": "", "empresa": "", "periodo": "", "descripcion": "• ..."}}
     ],
     "proyectos": [
-      {{
-        "puesto": "Rol / Nombre del Proyecto",
-        "empresa": "Cliente / Producto",
-        "periodo": "2022",
-        "descripcion": "• Descripción y tecnologías del proyecto"
-      }}
+      {{"nombre": "", "rol": "", "periodo": "", "descripcion": "• ..."}}
     ],
     "educacion": [
-      {{
-        "titulo": "Grado Universitario 1 (Honores si aplica)",
-        "institucion": "Universidad Principal",
-        "periodo": "2014 – 2018"
-      }},
-      {{
-        "titulo": "Técnico o Grado Anterior",
-        "institucion": "Instituto Técnico",
-        "periodo": "2010 – 2014"
-      }}
+      {{"titulo": "", "institucion": "", "periodo": ""}}
     ],
     "certificaciones": [
-      {{
-        "titulo": "Certificación Profesional 1",
-        "institucion": "Entidad Certificadora 1",
-        "periodo": "2023"
-      }},
-      {{
-        "titulo": "Certificación Profesional 2",
-        "institucion": "Entidad Certificadora 2",
-        "periodo": "2022"
-      }}
-    ]
+      {{"titulo": "", "institucion": "", "periodo": ""}}
+    ],
+    "idiomas": [
+      {{"idioma": "", "nivel": ""}}
+    ],
+    "enlaces": {{"linkedin": "", "github": "", "portafolio": ""}}
   }}
 }}
 
-TEXTO DEL CURRICULUM A EXTRAER EN SU TOTALIDAD:
+TEXTO DEL CURRÍCULUM:
 \"\"\"
 {truncated_text}
-\"\"\"
-
-Genera ÚNICAMENTE el JSON válido con el 100% de los datos:"""
-
-    payload = {
-        "model": MODEL_NAME,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-            {"role": "assistant", "content": "</think>"}
-        ],
-        "format": "json",
-        "stream": False,
-        "options": {
-            "temperature": 0.1,
-            "num_predict": 4000,
-            "num_ctx": 16384
-        }
-    }
+\"\"\""""
 
     try:
         async with httpx.AsyncClient(timeout=120.0) as client:
+            model_to_use = await _seleccionar_modelo_ollama(client)
+            payload = {
+                "model": model_to_use,
+                "think": False,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "format": "json",
+                "stream": False,
+                "options": {
+                    "temperature": 0.05,
+                    "num_predict": 4096,
+                    "num_ctx": 16384,
+                },
+            }
             response = await client.post(OLLAMA_URL, json=payload)
             if response.status_code == 200:
                 data = response.json()
                 msg = data.get("message", {})
-                content = msg.get("content", "").strip()
-                thinking = msg.get("thinking", "").strip()
-
-                if not content and thinking:
-                    content = thinking
-
+                content = (msg.get("content") or msg.get("thinking") or "").strip()
                 parsed = extract_json_safely(content)
-
-                # Validar y normalizar al estándar Harvard
                 if parsed and "datos" in parsed and isinstance(parsed["datos"], dict):
-                    d = parsed["datos"]
-                    d["nombreCompleto"] = d.get("nombreCompleto") or "Candidato"
-                    d["profesionTitulo"] = d.get("profesionTitulo") or "Profesional"
-                    d["email"] = d.get("email") or ""
-                    d["telefono"] = d.get("telefono") or ""
-                    d["ubicacion"] = d.get("ubicacion") or "Santo Domingo, R.D."
-                    d["resumen"] = d.get("resumen") or ""
-                    d["habilidades"] = d.get("habilidades") if isinstance(d.get("habilidades"), list) else []
-
-                    # 1. Normalizar experiencia laboral
-                    if isinstance(d.get("experiencia"), list):
-                        for exp in d["experiencia"]:
-                            desc = exp.get("descripcion", "")
-                            if isinstance(desc, list):
-                                exp["descripcion"] = "\n".join(f"• {b.lstrip('•-* ')}" for b in desc)
-                            elif isinstance(desc, str) and desc:
-                                lines = [line.strip() for line in desc.split("\n") if line.strip()]
-                                exp["descripcion"] = "\n".join(
-                                    line if line.startswith("•") else f"• {line.lstrip('•-* ')}"
-                                    for line in lines
-                                )
-                    else:
-                        d["experiencia"] = []
-
-                    # 2. Unificar proyectos dentro de experiencia para que nada se pierda
-                    if isinstance(d.get("proyectos"), list) and d["proyectos"]:
-                        for proj in d["proyectos"]:
-                            puesto = proj.get("puesto") or proj.get("titulo") or "Proyecto Profesional"
-                            empresa = proj.get("empresa") or proj.get("cliente") or "Proyecto Independiente"
-                            if not any(exp.get("puesto") == puesto and exp.get("empresa") == empresa for exp in d["experiencia"]):
-                                desc = proj.get("descripcion") or "• Desarrollo y ejecución técnica del proyecto."
-                                if isinstance(desc, list):
-                                    desc_str = "\n".join(f"• {b.lstrip('•-* ')}" for b in desc)
-                                else:
-                                    lines = [line.strip() for line in desc.split("\n") if line.strip()]
-                                    desc_str = "\n".join(line if line.startswith("•") else f"• {line.lstrip('•-* ')}" for line in lines)
-                                d["experiencia"].append({
-                                    "puesto": puesto,
-                                    "empresa": empresa,
-                                    "periodo": proj.get("periodo") or "Reciente",
-                                    "descripcion": desc_str
-                                })
-
-                    # 3. Normalizar educación
-                    if not isinstance(d.get("educacion"), list):
-                        d["educacion"] = []
-
-                    # 4. Unificar certificaciones dentro de educación (estándar Harvard)
-                    if isinstance(d.get("certificaciones"), list) and d["certificaciones"]:
-                        for cert in d["certificaciones"]:
-                            titulo = cert.get("titulo") or cert.get("nombre") or cert.get("certificacion") or "Certificación"
-                            institucion = cert.get("institucion") or cert.get("emisor") or cert.get("entidad") or "Entidad Certificadora"
-                            if not any(edu.get("titulo") == titulo and edu.get("institucion") == institucion for edu in d["educacion"]):
-                                d["educacion"].append({
-                                    "titulo": titulo,
-                                    "institucion": institucion,
-                                    "periodo": cert.get("periodo") or cert.get("fecha") or "Certificado"
-                                })
-
-                    # Metadatos del objeto CV para el portal
-                    parsed["id"] = int(re.sub(r"\D", "", str(filename))) if any(c.isdigit() for c in filename) else None
-                    parsed["nombre"] = parsed.get("nombre") or f"CV {d['nombreCompleto']}"
-                    if not parsed.get("profesion"):
-                        parsed["profesion"] = " • ".join(d["habilidades"][:3]) if d["habilidades"] else d["profesionTitulo"]
-                    parsed["fecha"] = "Importado con IA"
-                    parsed["principal"] = False
-                    
-                    logger.info(f"CV extraído exitosamente: {len(d['experiencia'])} experiencias, {len(d['educacion'])} educaciones, {len(d['habilidades'])} habilidades")
-                    return parsed
+                    combinado = _complementar_extraccion_deterministica(parsed, clean_text, filename)
+                    combinado["_model_used"] = model_to_use
+                    d = combinado["datos"]
+                    logger.info(
+                        f"CV extraído ({model_to_use}): {len(d['experiencia'])} exp, {len(d['educacion'])} edu, "
+                        f"{len(d['certificaciones'])} cert, {len(d['proyectos'])} proj, {len(d['habilidades'])} skills"
+                    )
+                    return combinado
+            else:
+                logger.warning(f"Ollama ({model_to_use}) respondió HTTP {response.status_code} en upload_cv")
     except Exception as e:
-        logger.warning(f"Error procesando CV con {MODEL_NAME} ({e}), ejecutando parser heurístico de respaldo")
+        logger.warning(f"Error procesando CV con Ollama ({e}); usando extractor determinístico")
 
-    # Si el LLM falla o expira, el parser heurístico multielemento garantiza respuesta
-    return heuristic_cv_parser(raw_text, filename)
+    return heuristic_cv_parser(clean_text, filename)
+
 
 @router.post("/api/upload_cv")
 @router.post("/api/parse_cv")
@@ -535,13 +916,13 @@ async def upload_and_parse_cv(
     mejorar_ia: bool = Query(False),
     principal: bool = Query(False),
 ):
-    """Endpoint para subir un archivo de CV (PDF, DOCX, TXT) y procesarlo con el LLM."""
+    """Endpoint para subir un archivo de CV (PDF, DOCX, TXT) y extraer todos sus datos reales."""
     filename = file.filename or "cv.pdf"
     content_bytes = await file.read()
-    
-    ext = filename.lower().split(".")[-1]
+
+    ext = filename.lower().split(".")[-1] if "." in filename else ""
     raw_text = ""
-    
+
     if ext == "pdf":
         raw_text = extract_text_from_pdf(content_bytes)
     elif ext in ["docx", "doc"]:
@@ -549,14 +930,16 @@ async def upload_and_parse_cv(
     elif ext in ["txt", "json"]:
         raw_text = content_bytes.decode("utf-8", errors="ignore")
     else:
-        # Intentar extraer como texto directo
         raw_text = content_bytes.decode("utf-8", errors="ignore")
 
     if not raw_text.strip():
-        # Si no se pudo extraer texto directamente, generar plantilla basada en nombre
-        parsed = heuristic_cv_parser(filename, filename)
-    else:
-        parsed = await parse_cv_with_qwen(raw_text, filename)
+        raise HTTPException(
+            status_code=422,
+            detail="No se detectó texto seleccionable dentro del archivo. Si es un PDF escaneado como imagen, expórtalo con capa de texto o súbelo en DOCX/TXT.",
+        )
+
+    parsed = await parse_cv_with_qwen(raw_text, filename)
+    model_used = parsed.pop("_model_used", None) or MODEL_NAME
 
     if not parsed.get("id"):
         parsed["id"] = int(time.time() * 1000)
@@ -591,9 +974,9 @@ async def upload_and_parse_cv(
 
     return {
         "status": "success",
-        "model_used": MODEL_NAME,
+        "model_used": model_used,
         "filename": filename,
-        "cv": parsed
+        "cv": parsed,
     }
 
 
@@ -683,25 +1066,132 @@ def _normalizar_vinetas(desc: Any) -> str:
     return "\n".join(salida)
 
 
-def _limpiar_cifras_no_fundamentadas(texto_nuevo: str, corpus_norm: str, texto_original: str) -> str:
-    """Elimina porcentajes o métricas numéricas inventadas que no existan en el CV original."""
-    if not texto_nuevo:
-        return ""
-    pcts_nuevos = re.findall(r"\b\d+(?:[.,]\d+)?\s*%", texto_nuevo)
-    for pct in pcts_nuevos:
-        pct_norm = _norm_txt(pct).replace(" ", "")
-        if pct_norm not in corpus_norm.replace(" ", ""):
-            return texto_original or re.sub(r"[,;]?\s*(?:en\s+|hasta\s+|un\s+)?\b\d+(?:[.,]\d+)?\s*%", "", texto_nuevo).strip()
-    return texto_nuevo
+def _extraer_numeros_corpus(corpus_norm: str) -> set:
+    """Extrae todas las cantidades numéricas presentes en el corpus original."""
+    nums = set()
+    for raw in re.findall(r"(?<![a-z0-9])\d+(?:[.,]\d+)?(?![a-z0-9])", corpus_norm or ""):
+        clean = raw.strip()
+        nums.add(clean)
+        nums.add(clean.replace(",", "").replace(".", ""))
+        nums.add(clean.replace(",", "."))
+    return nums
+
+
+def _numero_esta_fundamentado(num_raw: str, corpus_norm: str, nums_corpus: set) -> bool:
+    clean = _norm_txt(num_raw).rstrip("%").strip()
+    if not clean:
+        return True
+    if clean in nums_corpus or clean.replace(",", "").replace(".", "") in nums_corpus:
+        return True
+    if clean.replace(",", ".") in nums_corpus:
+        return True
+    return clean in (corpus_norm or "")
 
 
 def _detectar_valores_inventados_en_texto(texto_ia: str, corpus_norm: str) -> List[str]:
-    """Detecta porcentajes o URLs introducidas por la IA que no existen en el texto original."""
-    hallazgos = []
-    for pct in re.findall(r"\b\d+(?:[.,]\d+)?\s*%", texto_ia or ""):
-        if _norm_txt(pct).replace(" ", "") not in corpus_norm.replace(" ", ""):
-            hallazgos.append(pct)
+    """Detecta cifras, años, métricas, URLs, correos o acrónimos técnicos inventados por la IA."""
+    texto = str(texto_ia or "").strip()
+    if not texto:
+        return []
+    hallazgos: List[str] = []
+    text_norm = _norm_txt(texto)
+    corpus_compact = re.sub(r"\s+", "", corpus_norm or "")
+    nums_corpus = _extraer_numeros_corpus(corpus_norm)
+
+    # 1. Cualquier porcentaje o cantidad numérica suelta ausente del original
+    for num in re.findall(r"(?<![a-z0-9])\d+(?:[.,]\d+)?%?(?![a-z0-9])", text_norm):
+        if not _numero_esta_fundamentado(num, corpus_norm, nums_corpus):
+            hallazgos.append(num)
+
+    # 2. URLs y correos introducidos sin respaldo
+    for url in re.findall(r"(?:https?://|www\.)\S+", texto, flags=re.IGNORECASE):
+        u_clean = _norm_txt(re.sub(r"^https?://", "", url).rstrip("/.,;)"))
+        if u_clean and u_clean not in corpus_norm and re.sub(r"\s+", "", u_clean) not in corpus_compact:
+            hallazgos.append(url)
+    for email in re.findall(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", texto):
+        if _norm_txt(email) not in corpus_norm:
+            hallazgos.append(email)
+
+    # 3. Acrónimos en mayúsculas (>=2 letras) o herramientas CamelCase nuevas no presentes en el original
+    ignorar_siglas = {"cv", "ii", "iii", "iv", "vi", "vii", "viii", "ix", "srl", "sas", "sa", "inc", "llc", "ltda"}
+    tokens_tec = re.findall(r"\b(?:[A-ZÁÉÍÓÚÑ]{2,}[0-9]*|[A-Z][a-z]+[A-Z][A-Za-z0-9]*)\b", texto)
+    for tok in tokens_tec:
+        tok_norm = _norm_txt(tok)
+        if not tok_norm or tok_norm in ignorar_siglas:
+            continue
+        tok_compact = re.sub(r"\s+", "", tok_norm)
+        # Permitir si existe como palabra o token compacto en el corpus (ej. "fast api" -> "FastAPI")
+        if re.search(r"(?:^|[^a-z0-9])" + re.escape(tok_norm) + r"(?:$|[^a-z0-9])", corpus_norm):
+            continue
+        if len(tok_compact) >= 3 and tok_compact in corpus_compact:
+            continue
+        hallazgos.append(tok)
+
     return hallazgos
+
+
+def _limpiar_cifras_no_fundamentadas(texto_nuevo: str, corpus_norm: str, texto_original: str) -> str:
+    """
+    Verifica línea por línea (o párrafo) que el texto embellecido no contenga cifras, métricas,
+    herramientas ni acrónimos inventados respecto al CV original.
+    """
+    nuevo = str(texto_nuevo or "").strip()
+    orig = str(texto_original or "").strip()
+    if not nuevo:
+        return ""
+
+    # Si es lista de viñetas/líneas, filtrar cada viñeta independientemente para no perder mejoras válidas
+    if "\n" in nuevo or nuevo.startswith("•"):
+        lineas = [l.strip() for l in nuevo.split("\n") if l.strip()]
+        lineas_validas = [l for l in lineas if not _detectar_valores_inventados_en_texto(l, corpus_norm)]
+        if lineas_validas:
+            return "\n".join(lineas_validas)
+        return orig
+
+    # Para párrafos (ej. resumen): intentar conservar solo oraciones 100% fundamentadas
+    if _detectar_valores_inventados_en_texto(nuevo, corpus_norm):
+        oraciones = [s.strip() for s in re.split(r"(?<=[.!?])\s+", nuevo) if s.strip()]
+        if len(oraciones) > 1:
+            validas = [s for s in oraciones if not _detectar_valores_inventados_en_texto(s, corpus_norm)]
+            if validas:
+                return " ".join(validas)
+        return orig
+    return nuevo
+
+
+def _buscar_item_original(
+    item: Dict[str, Any],
+    orig_list: List[Dict[str, Any]],
+    fallback_idx: int,
+    key_pairs: tuple,
+) -> Dict[str, Any]:
+    """Localiza el elemento original equivalente comparando entidad/puesto/título antes de usar índice."""
+    mejor_item: Dict[str, Any] = {}
+    mejor_score = 0
+    cand_vals = [_norm_txt(item.get(k) or "") for k in key_pairs]
+
+    for orig in orig_list:
+        if not isinstance(orig, dict):
+            continue
+        score = 0
+        for idx_k, k in enumerate(key_pairs):
+            o_val = _norm_txt(orig.get(k) or "")
+            c_val = cand_vals[idx_k]
+            if not o_val or not c_val:
+                continue
+            if o_val == c_val:
+                score += 4
+            elif o_val in c_val or c_val in o_val:
+                score += 2
+        if score > mejor_score:
+            mejor_score = score
+            mejor_item = orig
+
+    if mejor_item:
+        return mejor_item
+    if 0 <= fallback_idx < len(orig_list) and isinstance(orig_list[fallback_idx], dict):
+        return orig_list[fallback_idx]
+    return {}
 
 
 def _sanitizar_y_verificar_cv(
@@ -731,10 +1221,16 @@ def _sanitizar_y_verificar_cv(
     telefono = _campo_fijo("telefono")
     ubicacion = _campo_fijo("ubicacion")
 
-    # Título profesional: mejora permitida solo si mantiene tokens del original o está basado en el corpus
+    # Título profesional: mejora permitida solo si mantiene tokens del original y no infla jerarquía ("Senior", "Lead", etc.)
     titulo_orig = str(orig_datos.get("profesionTitulo") or "").strip()
     titulo_ia = str(ia_datos.get("profesionTitulo") or "").strip()
-    if titulo_ia and not _detectar_valores_inventados_en_texto(titulo_ia, corpus_norm):
+    rangos_jerarquicos = ("senior", "sr", "lead", "principal", "director", "jefe", "gerente", "architect", "arquitecto")
+    inflado_jerarquia = any(
+        re.search(r"\b" + r + r"\b", _norm_txt(titulo_ia))
+        and not re.search(r"\b" + r + r"\b", corpus_norm)
+        for r in rangos_jerarquicos
+    )
+    if titulo_ia and not inflado_jerarquia and not _detectar_valores_inventados_en_texto(titulo_ia, corpus_norm):
         if not titulo_orig or _es_entidad_fundamentada(titulo_ia, corpus_norm):
             profesion_titulo = titulo_ia
         else:
@@ -742,7 +1238,7 @@ def _sanitizar_y_verificar_cv(
     else:
         profesion_titulo = titulo_orig
 
-    # 2. Resumen profesional: mejorar estilo sin inventar métricas ni tecnologías ausentes
+    # 2. Resumen profesional: mejorar estilo sin inventar métricas, años ni tecnologías ausentes
     resumen_orig = str(orig_datos.get("resumen") or "").strip()
     resumen_ia = str(ia_datos.get("resumen") or "").strip()
     if resumen_ia:
@@ -763,10 +1259,17 @@ def _sanitizar_y_verificar_cv(
         periodo = str(item.get("periodo") or "").strip()
         desc = _normalizar_vinetas(item.get("descripcion") or "")
 
-        # Verificar que el empleo esté realmente respaldado en el original
-        base_item = orig_exp[idx] if idx < len(orig_exp) and isinstance(orig_exp[idx], dict) else {}
+        # Localizar el empleo original equivalente y verificar que esté respaldado en el original
+        base_item = _buscar_item_original(item, orig_exp, idx, ("empresa", "puesto"))
         if not (_es_entidad_fundamentada(empresa, corpus_norm) or _es_entidad_fundamentada(puesto, corpus_norm)):
             continue
+
+        # No permitir inflación de rango ni datos inventados en puesto si difiere mucho del base_item
+        if puesto and any(
+            re.search(r"\b" + r + r"\b", _norm_txt(puesto)) and not re.search(r"\b" + r + r"\b", corpus_norm)
+            for r in rangos_jerarquicos
+        ):
+            puesto = str(base_item.get("puesto") or "").strip()
 
         # No permitir fechas inventadas si no estaban en el original
         if periodo and _norm_txt(periodo) not in corpus_norm:
@@ -774,16 +1277,20 @@ def _sanitizar_y_verificar_cv(
             if any(a not in corpus_norm for a in anios_ia):
                 periodo = str(base_item.get("periodo") or "").strip()
 
-        # Verificar bullets sin porcentajes inventados
+        # Si la experiencia original tenía descripción vacía "", prohibido inventarle viñetas
         desc_orig_item = _normalizar_vinetas(base_item.get("descripcion") or "")
-        desc_limpia = _limpiar_cifras_no_fundamentadas(desc, corpus_norm, desc_orig_item)
+        if not desc_orig_item.strip():
+            desc_final_item = ""
+        else:
+            desc_limpia = _limpiar_cifras_no_fundamentadas(desc, corpus_norm, desc_orig_item)
+            desc_final_item = desc_limpia or desc_orig_item
 
-        if puesto or empresa or desc_limpia:
+        if puesto or empresa or desc_final_item:
             experiencia_final.append({
                 "puesto": puesto or str(base_item.get("puesto") or "").strip(),
                 "empresa": empresa or str(base_item.get("empresa") or "").strip(),
                 "periodo": periodo or str(base_item.get("periodo") or "").strip(),
-                "descripcion": desc_limpia or desc_orig_item,
+                "descripcion": desc_final_item,
             })
             if empresa:
                 empresas_cubiertas.add(_norm_txt(empresa))
@@ -952,7 +1459,7 @@ def _sanitizar_y_verificar_cv(
     proyectos_final: List[Dict[str, str]] = []
     proyectos_vistos = set()
 
-    for item in (ia_proj + orig_proj):
+    for idx_p, item in enumerate(ia_proj + orig_proj):
         if not isinstance(item, dict):
             continue
         nombre = str(item.get("nombre") or item.get("titulo") or item.get("puesto") or "").strip()
@@ -964,14 +1471,25 @@ def _sanitizar_y_verificar_cv(
         nom_norm = _norm_txt(nombre)
         if nom_norm in proyectos_vistos:
             continue
+        base_proj = _buscar_item_original(
+            {"nombre": nombre, "rol": rol},
+            orig_proj,
+            idx_p if idx_p < len(orig_proj) else -1,
+            ("nombre", "titulo", "rol"),
+        )
+        desc_orig_proj = _normalizar_vinetas(base_proj.get("descripcion") or "") if base_proj else ""
         if periodo and any(a not in corpus_norm for a in re.findall(r"\b(?:19|20)\d{2}\b", periodo)):
-            periodo = ""
+            periodo = str(base_proj.get("periodo") or "").strip() if base_proj else ""
         proyectos_vistos.add(nom_norm)
+        if base_proj and not desc_orig_proj.strip():
+            desc_proj_final = ""
+        else:
+            desc_proj_final = _limpiar_cifras_no_fundamentadas(desc, corpus_norm, desc_orig_proj)
         proyectos_final.append({
             "nombre": nombre,
             "rol": rol if (not rol or _es_entidad_fundamentada(rol, corpus_norm)) else "",
             "periodo": periodo,
-            "descripcion": _limpiar_cifras_no_fundamentadas(desc, corpus_norm, desc),
+            "descripcion": desc_proj_final,
         })
 
     # 8. Enlaces profesionales (campo útil adicional, solo si URL/usuario aparece literalmente)
@@ -1094,38 +1612,45 @@ async def beautify_cv_with_ollama(cv_obj: Dict[str, Any]) -> Dict[str, Any]:
     }, ensure_ascii=False, indent=2)
 
     system_prompt = (
-        "Eres un editor ejecutivo experto en currículums (estándar Harvard / ATS) que redacta exclusivamente en español profesional.\n"
-        "Tu misión es REESTRUCTURAR activamente todo el texto del currículum para darle un tono ejecutivo, claro, uniforme e impactante.\n"
-        "REGLAS INQUEBRANTABLES ANTI-ALUCINACIÓN:\n"
-        "1. NUNCA inventes datos, empresas, puestos, fechas, porcentajes, cifras, títulos académicos, certificaciones, idiomas, enlaces ni habilidades que NO aparezcan explícitamente en el JSON de entrada.\n"
-        "2. NO inventes métricas numéricas (ej. prohibido inventar 'redujo costos un 30%' o 'atendió 200 usuarios') si esos números exactos no están en el original.\n"
-        "3. NO modifiques los datos de contacto (nombreCompleto, email, telefono, ubicacion) ni rellenes campos vacíos con suposiciones (si un campo no tiene evidencia real en el CV, déjalo en \"\" o []).\n"
-        "4. Transforma activamente la redacción: convierte párrafos sueltos o frases nominales ('Desarrollo de...', 'Administrador de...', 'arreglaba computadoras') en viñetas profesionales ('• ') iniciadas con verbos de acción conjugados ('Desarrollé...', 'Administré...', 'Implementé...', 'Optimicé...'), corrige ortografía, tildes y capitalización técnica (ej. PyTorch, NumPy, JavaScript, FastAPI).\n"
-        "5. Revisa todo el texto (resumen, experiencia, educación, habilidades) para detectar y estructurar en los campos adicionales ('idiomas', 'certificaciones', 'proyectos', 'enlaces') y en 'habilidades' cualquier dato real que ya esté escrito en el CV original, sin inventar nada ni duplicar o vaciar la experiencia laboral."
+        "Eres un editor ejecutivo experto en currículums (estándar Harvard / ATS). Redactas con claridad, precisión y alto impacto en el mismo idioma del currículum original (español o inglés).\n"
+        "Tu misión es ELEVAR LA CALIDAD EDITORIAL DEL CURRÍCULUM manteniendo fidelidad absoluta a los hechos reales del candidato.\n"
+        "REGLAS ESTRICTAS DE VERACIDAD (CERO ALUCINACIONES):\n"
+        "1. NUNCA agregues números, años de experiencia (ej. prohibido inventar '5 años' si no dice '5 años'), porcentajes, montos, cantidades de usuarios/proyectos ni métricas que NO estén en el JSON original.\n"
+        "2. NUNCA agregues tecnologías, herramientas, certificaciones, grados, idiomas, cargos superiores ('Senior', 'Lead', 'Gerente'), URLs ni empresas que no aparezcan explícitamente en el JSON de entrada.\n"
+        "3. NO modifiques datos de contacto (nombreCompleto, email, telefono, ubicacion) ni rellenes campos vacíos inventando información. CRÍTICO: Si una experiencia o proyecto tiene \"descripcion\": \"\" en el original, DÉJALA EN \"\" (NO inventes responsabilidades).\n"
+        "4. Qué SÍ debes mejorar activamente:\n"
+        "   - Corrige ortografía, tildes, puntuación y mayúsculas técnicas oficiales (ej. 'javascript' -> 'JavaScript', 'fast api' -> 'FastAPI', 'excel' -> 'Microsoft Excel').\n"
+        "   - Elimina muletillas, tono informal o primera persona en el resumen ('Soy una persona responsable que busca...' -> síntesis ejecutiva impersonal centrada en formación, rol y herramientas reales).\n"
+        "   - Convierte párrafos densos o frases nominales en viñetas paralelas ('• ') iniciadas con verbos de acción concretos en pasado (empleos pasados) o presente (empleo actual), preservando EXACTAMENTE el alcance y los datos reales.\n"
+        "   - Clasifica en 'idiomas', 'certificaciones', 'proyectos' o 'enlaces' datos reales que estén mezclados dentro de 'educacion', 'resumen' o 'habilidades', sin duplicarlos ni vaciar 'experiencia'.\n\n"
+        "EJEMPLO DE TRANSFORMACIÓN PERMITIDA (sin inventar datos):\n"
+        "- Entrada: \"arreglava computadoras, instalava windows y daba soporte a usuarios en la oficina\"\n"
+        "- Salida: \"• Diagnostiqué y reparé equipos de cómputo e instalé sistemas operativos Windows.\\n• Brindé soporte técnico presencial a usuarios de oficina en resolución de incidencias.\"\n"
+        "- PROHIBIDO hacer esto: añadir \"reduciendo fallos en 35%\" o \"usando Jira y Active Directory\" si eso no estaba en la entrada."
     )
 
-    user_prompt = f"""Reestructura y embellece profesionalmente este currículum en formato JSON estricto, elevando su redacción sin inventar absolutamente ningún dato:
+    user_prompt = f"""Reestructura y pule profesionalmente este currículum en JSON estricto, mejorando su redacción ejecutiva SIN inventar ni añadir ningún dato inexistente:
 
 CURRÍCULUM ORIGINAL (ÚNICA FUENTE DE VERDAD):
 {cv_entrada_json}
 
-INSTRUCCIONES DE SALIDA JSON:
-- "profesion": Subtítulo corto para tarjeta (máx 3 especialidades o habilidades reales separadas por " • ").
+ESPECIFICACIÓN DE SALIDA JSON:
+- "profesion": Subtítulo corto fiel al perfil real (máx 3 áreas o tecnologías reales separadas por " • ").
 - "datos":
   - "nombreCompleto", "email", "telefono", "ubicacion": Idénticos al original.
-  - "profesionTitulo": Título profesional limpio, conciso y bien redactado fiel al original.
-  - "resumen": Reescribe el perfil en 2 a 4 oraciones en tercera persona / estilo ejecutivo impersonal (ej. "Desarrollador Web especializado en...", NUNCA "Soy..."), mejorando fluidez y estructura usando solo hechos y áreas reales del candidato, sin cifras inventadas.
-  - "habilidades": Lista limpia, deduplicada y bien capitalizada de las tecnologías, herramientas y competencias reales presentes en 'habilidades', 'resumen' o 'experiencia' (no incluyas aquí idiomas si ya los mueves a 'idiomas').
-  - "experiencia": Lista de experiencias reales con su puesto/empresa/período real y "descripcion" reestructurada en viñetas separadas por salto de línea ("\\n• "), iniciadas con verbos de acción profesionales en español (ej. "Desarrollé...\\n• Implementé...").
-  - "educacion": ÚNICAMENTE estudios académicos formales reales (grados universitarios, técnicos). Mueve cursos o diplomados a "certificaciones" sin repetirlos aquí.
-  - "certificaciones": Extrae aquí únicamente cursos, diplomados o certificaciones ya mencionados en 'educacion', 'resumen' o 'experiencia' (si no hay ninguno en el original, devolver []).
-  - "idiomas": Lista [{{"idioma": "...", "nivel": "..."}}] únicamente si hay idiomas mencionados en cualquier parte del CV; si no especifica nivel en el original, deja "nivel": "" (si no hay idiomas, []).
-  - "proyectos": Lista [{{"nombre": "...", "rol": "...", "periodo": "...", "descripcion": "• ..."}}] únicamente si hay proyectos nombrados explícitamente fuera de tareas ordinarias (si no hay, []).
-  - "enlaces": {{"linkedin": "", "github": "", "portafolio": ""}} extrayendo únicamente URLs reales presentes en el texto original.
+  - "profesionTitulo": Título profesional limpio, bien capitalizado y fiel al original (sin inflar seniority).
+  - "resumen": Redacción ejecutiva impersonal en 2 a 4 oraciones claras y fluidas (nunca en 1ra persona singular 'Soy...'), usando solo experiencia, estudios y habilidades reales del candidato, sin cifras inventadas (si el resumen original está vacío y hay poca información, mantenlo breve y estrictamente factual).
+  - "habilidades": Lista deduplicada, ordenada por relevancia técnica y con capitalización estándar oficial (excluye idiomas movidos a 'idiomas').
+  - "experiencia": Lista completa de experiencias reales sin omitir ninguna. Si 'descripcion' tenía texto, devuélvela en viñetas separadas por "\\n• " iniciadas con verbo de acción fuerte y sin relleno. Si 'descripcion' original es "", devuélvela exactamente "".
+  - "educacion": ÚNICAMENTE títulos académicos formales reales; traslada cursos, talleres o diplomados cortos a "certificaciones" sin duplicar.
+  - "certificaciones": ÚNICAMENTE certificaciones/cursos reales presentes en el CV (o [] si no hay).
+  - "idiomas": ÚNICAMENTE idiomas presentes en el CV [{{"idioma": "...", "nivel": "..."}}]; deja "nivel": "" si el original no lo menciona (o [] si no hay).
+  - "proyectos": ÚNICAMENTE proyectos explícitos presentes en el CV [{{"nombre": "...", "rol": "...", "periodo": "...", "descripcion": "..."}}] (o [] si no hay).
+  - "enlaces": {{"linkedin": "", "github": "", "portafolio": ""}} solo con URLs realmente presentes en el texto.
 
-Responde ÚNICAMENTE con el objeto JSON válido."""
+Devuelve ÚNICAMENTE el objeto JSON válido."""
 
-    async with httpx.AsyncClient(timeout=120.0) as client:
+    async with httpx.AsyncClient(timeout=150.0) as client:
         model_to_use = await _seleccionar_modelo_ollama(client)
         payload = {
             "model": model_to_use,
@@ -1137,8 +1662,8 @@ Responde ÚNICAMENTE con el objeto JSON válido."""
             "format": "json",
             "stream": False,
             "options": {
-                "temperature": 0.1,
-                "num_predict": 4000,
+                "temperature": 0.12,
+                "num_predict": 4096,
                 "num_ctx": 16384,
             },
         }
