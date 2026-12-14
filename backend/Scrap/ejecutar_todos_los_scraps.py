@@ -88,6 +88,54 @@ PORTALES = {
         "script": os.path.join(SCRAP_DIR, "Scrap_Aldaba.py"),
         "json": os.path.join(SCRAP_DIR, "vacantes_aldaba.json"),
         "paginas_default": 30
+    },
+    "buscojobs": {
+        "nombre": "Buscojobs RD",
+        "script": os.path.join(SCRAP_DIR, "Scrap_Buscojobs.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_buscojobs.json"),
+        "paginas_default": 10
+    },
+    "vacantesrd": {
+        "nombre": "VacantesRD",
+        "script": os.path.join(SCRAP_DIR, "Scrap_VacantesRD.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_vacantesrd.json"),
+        "paginas_default": 10
+    },
+    "corotos": {
+        "nombre": "Corotos RD",
+        "script": os.path.join(SCRAP_DIR, "Scrap_Corotos.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_corotos.json"),
+        "paginas_default": 6
+    },
+    "remotejobslat": {
+        "nombre": "RemoteJobs.lat (RD / LATAM)",
+        "script": os.path.join(SCRAP_DIR, "Scrap_RemoteJobsLat.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_remotejobslat.json"),
+        "paginas_default": 4
+    },
+    "weremoto": {
+        "nombre": "WeRemoto (LATAM / EE. UU.)",
+        "script": os.path.join(SCRAP_DIR, "Scrap_WeRemoto.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_weremoto.json"),
+        "paginas_default": 4
+    },
+    "remotosweb": {
+        "nombre": "Remotos Web (DailyRemote / RemotoJob)",
+        "script": os.path.join(SCRAP_DIR, "Scrap_RemotosWeb.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_remotos_web.json"),
+        "paginas_default": 3
+    },
+    "remotosapi": {
+        "nombre": "Remotos API (Himalayas / GetOnBrd / Jobicy / WWR / Remotive / RemoteOK / ATS)",
+        "script": os.path.join(SCRAP_DIR, "Scrap_RemotosAPI.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_remotos_api.json"),
+        "paginas_default": 3
+    },
+    "remotejobify": {
+        "nombre": "RemoteJobify (RD / LATAM / Worldwide)",
+        "script": os.path.join(SCRAP_DIR, "Scrap_RemoteJobify.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_remotejobify.json"),
+        "paginas_default": 30
     }
 }
 
@@ -212,8 +260,8 @@ def ejecutar_enriquecimiento_contactos(
 
 def main():
     parser = argparse.ArgumentParser(description="Orquestador de Scrapers de Empleo en República Dominicana")
-    parser.add_argument("--portales", nargs="+", default=["trabajosdiarios", "tuempleord", "empleateya", "chiripas", "computrabajo", "aldaba"],
-                        choices=["trabajosdiarios", "tuempleord", "empleateya", "chiripas", "computrabajo", "aldaba", "todos"],
+    parser.add_argument("--portales", nargs="+", default=list(PORTALES.keys()),
+                        choices=list(PORTALES.keys()) + ["todos"],
                         help="Portales a procesar (default: todos)")
     parser.add_argument("-d", "--dias", type=int, default=30, help="Antigüedad máxima en días (default: 30 días / 1 mes)")
     parser.add_argument("-p", "--paginas", type=int, default=None, help="Sobrescribir número de páginas para todos los scrapers")

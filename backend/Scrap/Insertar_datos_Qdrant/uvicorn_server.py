@@ -2,7 +2,7 @@ from datetime import datetime
 from fastapi import FastAPI
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
-from typing import Any
+from typing import Any, Optional
 import asyncio
 
 # --- Parche de resiliencia para Uvicorn (evita cierre prematuro de sockets en consultas de IA) ---
@@ -37,6 +37,7 @@ from Qdrant_search import buscar
 import httpx
 import json
 from IA_Chat import route as IA_Chat, Abrir_session_Chat, prompt as IA_Prompt
+from busqueda_semantica_ia import construir_resumen_markdown_ampliado
 from chat_busqueda import buscar_vacantes_catalogo, resolver_coordenadas
 from chat_ollama import route as chat_ollama_route
 from cv_parser import router as cv_parser_route
@@ -169,6 +170,8 @@ class datos(BaseModel):
 
 class user_prompt(BaseModel):
     prompt: str
+    usuario_id: Optional[str] = ""
+    cv_id: Optional[str] = "automatico"
 
 @app.post('/prueba/')
 def obtener_datos(datos: datos):
@@ -177,28 +180,45 @@ def obtener_datos(datos: datos):
 
 @app.post('/pruebas_frontend/')
 async def obtener_prompt_usuario(prompt: user_prompt):
-    print(f'buscando vacante para prompt: "{prompt.prompt}"')
-    # Búsqueda directa en Qdrant compartida con el buscador conversacional del chat
+    print(f'buscando vacante para prompt: "{prompt.prompt}" (usuario={prompt.usuario_id or "anon"}, cv={prompt.cv_id or "automatico"})')
+    # Búsqueda directa en Qdrant con ampliación semántica en árbol para consultas abiertas/"Sorpréndeme"
     try:
-        vacantes_list = buscar_vacantes_catalogo(prompt.prompt, incluir_meta=False)
+        vacantes_list, meta_ia = buscar_vacantes_catalogo(
+            prompt.prompt,
+            incluir_meta=False,
+            usuario_id=prompt.usuario_id or "",
+            cv_id=prompt.cv_id or "automatico",
+            retornar_detalle_ia=True,
+        )
         if not vacantes_list:
             print("No se encontraron puntos activos en Qdrant")
             return {'datos': 'Vacio'}
 
-        top_puestos = [v['payload'].get('Puesto', '') for v in vacantes_list[:5] if v['payload'].get('Puesto')]
-        resumen_bullets = "\n".join([f"- **{p}**" for p in top_puestos])
-
-        ia_text = (
-            f"### Resultados de la Búsqueda 🎯\n\n"
-            f"Hemos identificado **{len(vacantes_list)} vacantes** que coinciden con tu búsqueda de **'{prompt.prompt}'**:\n\n"
-            f"{resumen_bullets}\n\n"
-            f"💡 *Selecciona cualquier vacante en la lista para ver la ubicación en el mapa, cálculo de distancia, sueldo y aplicar.*"
-        )
+        decision = meta_ia.get("decision") or {}
+        if meta_ia.get("uso_expansion_ia"):
+            ia_text = construir_resumen_markdown_ampliado(
+                decision,
+                vacantes_list,
+                meta_ia.get("cvs_usados") or [],
+                sin_cv=bool(meta_ia.get("sin_cv")),
+            )
+        else:
+            top_puestos = [v['payload'].get('Puesto', '') for v in vacantes_list[:5] if v['payload'].get('Puesto')]
+            resumen_bullets = "\n".join([f"- **{p}**" for p in top_puestos])
+            ia_text = (
+                f"### Resultados de la Búsqueda 🎯\n\n"
+                f"Hemos identificado **{len(vacantes_list)} vacantes** que coinciden con tu búsqueda de **'{prompt.prompt}'**:\n\n"
+                f"{resumen_bullets}\n\n"
+                f"💡 *Selecciona cualquier vacante en la lista para ver la ubicación en el mapa, cálculo de distancia, sueldo y aplicar.*"
+            )
 
         return {
             'datos': {
                 'IA_text': ia_text,
-                'Vacantes': vacantes_list
+                'Vacantes': vacantes_list,
+                'modo_ia': decision.get("modo") or "especifica",
+                'rama_ia': decision.get("rama") or "especifica_directa",
+                'cvs_usados': meta_ia.get("cvs_usados") or [],
             }
         }
     except Exception as e:

@@ -19,6 +19,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import Pruebas_aplicar_vacantes as pav
 from Qdrant_search import buscar as buscar_qdrant
+from busqueda_semantica_ia import (
+    clasificar_intencion_busqueda,
+    construir_resumen_markdown_ampliado,
+    ejecutar_busqueda_semantica_inteligente,
+)
 from chat_automatizacion import (
     _construir_query_cv,
     _norm as _norm_txt,
@@ -210,15 +215,31 @@ def resolver_coordenadas(payload: dict) -> tuple:
     return None, None
 
 
-def buscar_vacantes_catalogo(texto_consulta: str, incluir_meta: bool = True) -> List[Dict[str, Any]]:
+    if isinstance(item, dict) and item.get("_cv_nombre"):
+        item["cv_nombre"] = item["_cv_nombre"]
+    if isinstance(item, dict) and item.get("_afinidad_pct") is not None:
+        item["afinidad_pct"] = item["_afinidad_pct"]
+    return item
+
+
+def buscar_vacantes_catalogo(
+    texto_consulta: str,
+    incluir_meta: bool = True,
+    usuario_id: str = "",
+    cv_id: Optional[str] = "automatico",
+    retornar_detalle_ia: bool = False,
+) -> Any:
     """
-    Ejecuta búsqueda semántica en Qdrant, excluye ofertas inexistentes y enriquece cada resultado.
-    Utilizada tanto por `/pruebas_frontend/` como por la búsqueda conversacional del chat.
+    Ejecuta búsqueda semántica en Qdrant (con ampliación IA en árbol para consultas exploratorias/"Sorpréndeme"
+    y sin interferencia en consultas específicas), excluye inexistentes y enriquece cada resultado.
     """
-    qdrant_res = buscar_qdrant({"payloads": {}, "texto": texto_consulta})
-    puntos = list(getattr(qdrant_res, "points", []) or [])
-    if not puntos:
-        return []
+    res_ia = ejecutar_busqueda_semantica_inteligente(
+        texto_consulta,
+        usuario_id=usuario_id,
+        cv_id=cv_id,
+        fallback_especifica_fn=lambda q: list(getattr(buscar_qdrant({"payloads": {}, "texto": q}), "points", []) or []),
+    )
+    entradas = res_ia.get("puntos_anotados") or []
 
     try:
         _, mapa_inexistentes = db_listar_mapa_vacantes_inexistentes()
@@ -226,7 +247,10 @@ def buscar_vacantes_catalogo(texto_consulta: str, incluir_meta: bool = True) -> 
         mapa_inexistentes = {}
 
     vacantes_list: List[Dict[str, Any]] = []
-    for p in puntos:
+    for ent in entradas:
+        p = ent.get("point") if isinstance(ent, dict) else ent
+        if p is None:
+            continue
         item = _construir_item_catalogo(
             getattr(p, "payload", {}) or {},
             point_id=getattr(p, "id", None),
@@ -234,8 +258,25 @@ def buscar_vacantes_catalogo(texto_consulta: str, incluir_meta: bool = True) -> 
             score=getattr(p, "score", 0.0) or 0.0,
             incluir_meta=incluir_meta,
         )
-        if item is not None:
-            vacantes_list.append(item)
+        if item is None:
+            continue
+        if isinstance(ent, dict):
+            if ent.get("cv_nombre"):
+                item["cv_nombre"] = ent["cv_nombre"]
+                item["payload"]["cv_nombre"] = ent["cv_nombre"]
+                if incluir_meta:
+                    item["_cv_nombre"] = ent["cv_nombre"]
+            if ent.get("afinidad_pct") is not None:
+                item["afinidad_pct"] = ent["afinidad_pct"]
+                item["payload"]["afinidad_pct"] = ent["afinidad_pct"]
+                if incluir_meta:
+                    item["_afinidad_pct"] = ent["afinidad_pct"]
+            if ent.get("motivo_ia"):
+                item["payload"]["motivo_ia"] = ent["motivo_ia"]
+        vacantes_list.append(item)
+
+    if retornar_detalle_ia:
+        return vacantes_list, res_ia
     return vacantes_list
 
 
@@ -275,6 +316,10 @@ def detectar_intencion_busqueda_vacantes_chat(
 
     tiene_sustantivo_empleo = bool(_PATRON_SUSTANTIVO_EMPLEO.search(txt_norm))
     if not tiene_sustantivo_empleo:
+        # Detectar frases abiertas/sorpresa/recomendación personal también dentro del Chat IA
+        decision_ia = clasificar_intencion_busqueda(txt, permitir_llm_ambiguo=False)
+        if decision_ia.get("modo") in ("ampliada_cv", "mixta_tema_cv") and not _PATRON_DETALLE_PUNTUAL.search(txt_norm):
+            return True
         # Seguimiento corto directo tras una búsqueda previa en el chat ("¿Y en Santiago?", "¿Y de contabilidad?")
         if messages and re.match(r"^[¿\s]*y\s+(?:de|en)\s+[a-z0-9\s]{3,35}[?\s]*$", txt_norm):
             ult_asist = next((str(m.get("content") or "") for m in reversed(messages) if m.get("role") == "assistant"), "")
@@ -474,6 +519,40 @@ def _ejecutar_busqueda_sync(
     cv_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Ejecuta la lógica síncrona de búsqueda en Qdrant y construcción del payload de chat."""
+    decision_chat = clasificar_intencion_busqueda(texto_usuario, permitir_llm_ambiguo=True)
+    if decision_chat.get("modo") in ("ampliada_cv", "mixta_tema_cv"):
+        resultados_ia, res_meta_ia = buscar_vacantes_catalogo(
+            texto_usuario,
+            incluir_meta=True,
+            usuario_id=usuario_id,
+            cv_id=cv_id,
+            retornar_detalle_ia=True,
+        )
+        if resultados_ia:
+            limpias_ia = [_limpiar_item_para_respuesta(it, usuario_id=usuario_id) for it in resultados_ia[:MAX_VACANTES_PANEL_CHAT]]
+            destacadas_ia = [_construir_resumen_tarjeta(it) for it in limpias_ia[:MAX_VACANTES_TARJETA_CHAT]]
+            cvs_usados_ia = res_meta_ia.get("cvs_usados") or []
+            cv_et_ia = (
+                cvs_usados_ia[0]
+                if len(cvs_usados_ia) == 1
+                else (f"{len(cvs_usados_ia)} CVs" if cvs_usados_ia else "")
+            )
+            msg_ia_ok = construir_resumen_markdown_ampliado(
+                res_meta_ia.get("decision") or decision_chat,
+                resultados_ia,
+                cvs_usados_ia,
+                sin_cv=bool(res_meta_ia.get("sin_cv")),
+            )
+            return {
+                "tipo": "resultados_busqueda",
+                "mensaje": msg_ia_ok,
+                "query": decision_chat.get("tema_especifico") or texto_usuario,
+                "total": len(resultados_ia),
+                "cv_usado": cv_et_ia,
+                "vacantes_panel": [{"id": x["id"], "payload": x["payload"]} for x in limpias_ia],
+                "vacantes_destacadas": destacadas_ia,
+            }
+
     query_limpia, pide_cv = extraer_consulta_busqueda_chat(texto_usuario)
 
     # Si no especificó un tema concreto y tampoco hay sesión/CV, pedir precisión al usuario

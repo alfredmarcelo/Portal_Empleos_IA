@@ -122,6 +122,54 @@ _MARCADORES_INEXISTENTE_POR_PORTAL: Dict[str, Tuple[str, ...]] = {
         "nothing found",
         "this job listing has expired",
     ),
+    "buscojobs": (
+        "esta oferta ya no esta activa",
+        "la oferta ha caducado",
+        "oferta no encontrada",
+        "pagina no encontrada",
+    ),
+    "vacantesrd": (
+        "vacante no encontrada",
+        "oferta no encontrada",
+        "pagina no encontrada",
+        "esta vacante ha expirado",
+    ),
+    "corotos": (
+        "este anuncio ya no esta disponible",
+        "anuncio no encontrado",
+        "pagina no encontrada",
+    ),
+    "remotejobslat": (
+        "esta oferta ha expirado",
+        "job offer not found",
+        "this offer is no longer available",
+        "pagina no encontrada",
+    ),
+    "weremoto": (
+        "page not found",
+        "job not found",
+        "position filled",
+        "no longer accepting applications",
+    ),
+    "remotojob": (
+        "oferta no encontrada",
+        "pagina no encontrada",
+        "esta oferta ha caducado",
+        "no longer accepting applications",
+    ),
+    "dailyremote": (
+        "job expired",
+        "position has been filled",
+        "no longer available",
+        "page not found",
+    ),
+    "remotejobify": (
+        "this job has expired",
+        "job not found",
+        "no longer accepting applications",
+        "position has been filled",
+        "page not found",
+    ),
 }
 
 
@@ -147,6 +195,14 @@ def _limpiar_html_a_texto(raw_html: str, plat: str = "") -> Tuple[str, str]:
         # El modal "Reportar vacante" (cp-er) está en todas las ofertas activas y contiene frases falsas como "La vacante ya no está disponible"
         limpio = re.sub(
             r"<div[^>]*class=\"[^\"]*cp-er[^\"]*\"[\s\S]*?</form>\s*</div>",
+            " ",
+            limpio,
+            flags=re.IGNORECASE,
+        )
+    elif plat == "remotejobify":
+        # El bloque "Report a mistake" (data-report) está en todas las ofertas activas y contiene "Closed, or the link is broken"
+        limpio = re.sub(
+            r"<details[^>]*data-report=[\s\S]*?</details>",
             " ",
             limpio,
             flags=re.IGNORECASE,

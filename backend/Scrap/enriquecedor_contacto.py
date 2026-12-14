@@ -80,6 +80,7 @@ PORTALES_Y_DOMINIOS_IGNORADOS_EMAIL = {
     "schema.org",
     "wordpress.org",
     "wordpress.com",
+    "remotejobify.app",
     "wixpress.com",
     "example.com",
     "ejemplo.com",

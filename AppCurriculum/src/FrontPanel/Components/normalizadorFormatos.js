@@ -6,34 +6,44 @@
 export function normalizarSueldo(sueldoRaw, sueldoNum = 0) {
     if (!sueldoRaw && !sueldoNum) return "A convenir";
     const s = String(sueldoRaw || "").trim();
-    if (!s || /^(no especificado|desconocido|none|null|0|0 dop|a convenir|a discutir)$/i.test(s)) {
+    const esUsd = /(?:us\$|\busd\b)/i.test(s);
+    const pref = esUsd ? "US$" : "RD$";
+    const minUmbral = esUsd ? 100 : 1000;
+
+    if (!s || /^(no especificado|desconocido|none|null|0|0 dop|0 usd|a convenir|a discutir)$/i.test(s)) {
         const n = Number(sueldoNum);
-        return n >= 1000 ? `RD$ ${n.toLocaleString('en-US')}` : "A convenir";
+        return n >= 1000 ? `${pref} ${n.toLocaleString('en-US')}` : "A convenir";
     }
 
-    // Rango salarial (ej. 20,000 a 35,000)
-    const mRange = s.match(/(?:(?:RD|DOP|US)?\$)?\s*([\d,]+)\s*(?:a|-|hasta)\s*(?:(?:RD|DOP|US)?\$)?\s*([\d,]+)/i);
+    // Tarifa por hora en USD (ej. US$ 15/h o US$ 40 - 60/h)
+    if (esUsd && /(?:\/\s*hr?\b|an?\s+hour|por\s+hora|hourly)/i.test(s)) {
+        const mHrRange = s.match(/(\d+(?:\.\d{1,2})?)\s*(?:-|–|a|hasta)\s*(?:us\$|\busd\b|\$)?\s*(\d+(?:\.\d{1,2})?)/i);
+        if (mHrRange) return `US$ ${mHrRange[1]} - ${mHrRange[2]}/h`;
+        const mHr = s.match(/(\d+(?:\.\d{1,2})?)/);
+        if (mHr) return `US$ ${mHr[1]}/h`;
+    }
+
+    // Rango salarial (ej. 20,000 a 35,000 o US$ 1,500 - 3,000)
+    const mRange = s.match(/(?:(?:RD|DOP|US)?\$|USD)?\s*([\d,]+)\s*(?:a|-|hasta|–)\s*(?:(?:RD|DOP|US)?\$|USD)?\s*([\d,]+)/i);
     if (mRange) {
         const n1 = parseInt(mRange[1].replace(/,/g, ''), 10);
         const n2 = parseInt(mRange[2].replace(/,/g, ''), 10);
-        if (n1 >= 1000 && n2 >= 1000) {
-            const pref = /us/i.test(s) ? "US$" : "RD$";
+        if (n1 >= minUmbral && n2 >= minUmbral) {
             return `${pref} ${n1.toLocaleString('en-US')} - ${n2.toLocaleString('en-US')}`;
         }
     }
 
     // Monto numérico único
-    const mNum = s.match(/(?:(?:RD|DOP|US)?\$)?\s*([\d,]{4,}(?:\.\d{2})?)/i);
+    const mNum = s.match(/(?:(?:RD|DOP|US)?\$|USD)?\s*([\d,]{3,}(?:\.\d{2})?)/i);
     if (mNum) {
         const n = Math.floor(parseFloat(mNum[1].replace(/,/g, '')));
-        if (n >= 1000) {
-            const pref = /us/i.test(s) ? "US$" : "RD$";
+        if (n >= minUmbral) {
             return `${pref} ${n.toLocaleString('en-US')}`;
         }
     }
 
     const n = Number(sueldoNum);
-    if (n >= 1000) return `RD$ ${n.toLocaleString('en-US')}`;
+    if (n >= minUmbral) return `${pref} ${n.toLocaleString('en-US')}`;
 
     return "A convenir";
 }
@@ -64,6 +74,22 @@ export function normalizarEmpresa(empresaRaw, puesto = "") {
 
 export function normalizarUbicacion(ubicacionRaw) {
     let u = String(ubicacionRaw || "Santo Domingo").trim();
+
+    if (/\b(remoto|remote|latam|latin\s*america|worldwide|anywhere|americas|ee\.?\s*uu|usa|united\s*states|global)\b/i.test(u)) {
+        const siglas = { latam: "LATAM", usa: "USA", rd: "RD", "ee.": "EE.", "uu.": "UU.", "ee.uu.": "EE.UU.", uk: "UK" };
+        const conectores = new Set(["de", "del", "la", "el", "en", "y", "o", "/"]);
+        return u.replace(/\s+/g, " ").replace(/^[,.\-\s]+|[,.\-\s]+$/g, "").split(" ").map((tok, i) => {
+            const inner = tok.replace(/[()]/g, "").toLowerCase();
+            if (siglas[inner]) return tok.replace(new RegExp(inner, "i"), siglas[inner]);
+            if (i > 0 && conectores.has(tok.toLowerCase())) return tok.toLowerCase();
+            if (tok.startsWith("(") && tok.length > 1) {
+                const sub = tok.slice(1).replace(/\)$/, "");
+                const suf = tok.endsWith(")") ? ")" : "";
+                return "(" + (siglas[sub.toLowerCase()] || (sub.charAt(0).toUpperCase() + sub.slice(1).toLowerCase())) + suf;
+            }
+            return tok.charAt(0).toUpperCase() + tok.slice(1).toLowerCase();
+        }).join(" ") || "Remoto";
+    }
 
     // Eliminar mención de país
     u = u.replace(/[\s,]+(Rep[uú]blica\s+Dominicana|Rep\.?\s*Dom\.?|R\.?D\.?)\.?$/i, '').trim();
@@ -197,7 +223,12 @@ export function normalizarVacantesBackend(vacantesRaw = [], filtroFn = null) {
                 longitud: p.longitud ?? p.lng ?? p.lon ?? null,
                 ubicacion_exacta: typeof p.ubicacion_exacta === "boolean" ? p.ubicacion_exacta : undefined,
                 sector: p.sector || null,
-                fecha_publicacion: p.fecha_publicacion || p.fecha || p.Fecha || "Reciente"
+                fecha_publicacion: p.fecha_publicacion || p.fecha || p.Fecha || "Reciente",
+                ...(p.cv_nombre || v?.cv_nombre ? { cv_nombre: p.cv_nombre || v?.cv_nombre } : {}),
+                ...(p.afinidad_pct !== undefined || v?.afinidad_pct !== undefined
+                    ? { afinidad_pct: p.afinidad_pct ?? v?.afinidad_pct }
+                    : {}),
+                ...(p.motivo_ia || v?.motivo_ia ? { motivo_ia: p.motivo_ia || v?.motivo_ia } : {}),
             }
         };
     });

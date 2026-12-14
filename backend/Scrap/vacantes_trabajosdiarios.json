@@ -7,7 +7,7 @@
     "antiguedad_maxima_dias": 30,
     "fecha_corte_limite": "2026-10-26",
     "paginas_escaneadas": 35,
-    "total_vacantes": 163,
+    "total_vacantes": 162,
     "normalizado_con_ia": false,
     "modelo_ia": null,
     "geolocalizado_con_ia": true,
@@ -15,7 +15,7 @@
     "tiempo_segundos": 62.52,
     "coordenadas_exactas_encontradas": 123,
     "sin_coordenadas": 46,
-    "ultima_limpieza": "2026-12-11T16:37:47.140612"
+    "ultima_limpieza": "2026-12-14T10:24:05.381562"
   },
   "vacantes": [
     {
@@ -826,61 +826,6 @@
       "longitud": -69.65547389999999,
       "ubicacion_exacta": true,
       "info_ubicacion": "CGM Industrial, S. A - Calle Principal, sector, Las Barias 2, Dominican Republic"
-    },
-    {
-      "id_oferta": "3114390",
-      "puesto": "Recepcionista",
-      "empresa": "Rh en la Vida Real",
-      "logo_empresa": "https://do.trabajosdiarios.com/images/default-logo.webp",
-      "ubicacion": "Santo Domingo Este",
-      "ciudad": "Santo Domingo Este",
-      "provincia": "Santo Domingo",
-      "pais": "República Dominicana",
-      "modalidad": "Presencial",
-      "horario": "Tiempo Completo",
-      "salario_mostrado": "A convenir",
-      "sueldo": 0,
-      "sexo": "Indistinto",
-      "telefono": "Sin teléfono",
-      "email": "No especificado",
-      "requisitos": [],
-      "beneficios": [],
-      "palabras_clave": [
-        "Premium",
-        "Tiempo Completo",
-        "Sin experiencia"
-      ],
-      "etiquetas": [
-        "Premium",
-        "Tiempo Completo",
-        "Sin experiencia"
-      ],
-      "resumen_corto": "Recepcionista – Zona Oriental, Centro Medico Integral II, Santo Domingo Este En RH en la Vida Real estamos gestionando un proceso de reclutamiento para una empresa ubicada en la Zona Oriental de Santo Domingo. Buscamos una persona organizada, con excelente",
-      "descripcion": "<p>Recepcionista – Zona Oriental, Centro Medico Integral II, Santo Domingo Este</p>\n<p>En RH en la Vida Real estamos gestionando un proceso de reclutamiento para una empresa ubicada en la Zona Oriental de Santo Domingo.<br>Buscamos una persona organizada, con excelente trato al cliente y habilidades administrativas para desempeñarse en el área de recepción.</p>\n<p>Responsabilidades principales</p>\n<ul><li>Recepción y atención inicial de pacientes</li><li>Orientación y asistencia a usuarios durante su proceso de atención</li><li>Gestión de autorizaciones de procedimientos con ARS</li><li>Manejo, cierre y cuadre de caja al finalizar la jornada</li></ul>\n<p>Requisitos</p>\n<ul><li>Experiencia previa en recepción o atención al cliente</li><li>Buen manejo de comunicación y servicio al usuario</li><li>Organización y responsabilidad en procesos administrativos</li><li>Disponibilidad para trabajar en la Zona Oriental</li></ul>\n<p>Condiciones</p>\n<p>Ubicación: Zona Oriental, Santo Domingo<br>Salario: A discutir en entrevista<br>Beneficios: Beneficios de ley<br>Fecha estimada de inicio: Diciembre 2026</p>",
-      "url_oferta": "https://do.trabajosdiarios.com/trabajo/3114390/recepcionista-en-santo-domingo",
-      "url_postular": "https://do.trabajosdiarios.com/candidatos/postular/3114390",
-      "formato_sueldo": "A convenir",
-      "formato_empresa": "Rh en la Vida Real",
-      "formato_ubicacion": "Santo Domingo Este",
-      "formato_horario": "Tiempo Completo",
-      "formato_telefono": "Sin teléfono",
-      "formato_distancia": "No calculada",
-      "detalles": {
-        "descripcion_completa": "<p>Recepcionista – Zona Oriental, Centro Medico Integral II, Santo Domingo Este</p>\n<p>En RH en la Vida Real estamos gestionando un proceso de reclutamiento para una empresa ubicada en la Zona Oriental de Santo Domingo.<br>Buscamos una persona organizada, con excelente trato al cliente y habilidades administrativas para desempeñarse en el área de recepción.</p>\n<p>Responsabilidades principales</p>\n<ul><li>Recepción y atención inicial de pacientes</li><li>Orientación y asistencia a usuarios durante su proceso de atención</li><li>Gestión de autorizaciones de procedimientos con ARS</li><li>Manejo, cierre y cuadre de caja al finalizar la jornada</li></ul>\n<p>Requisitos</p>\n<ul><li>Experiencia previa en recepción o atención al cliente</li><li>Buen manejo de comunicación y servicio al usuario</li><li>Organización y responsabilidad en procesos administrativos</li><li>Disponibilidad para trabajar en la Zona Oriental</li></ul>\n<p>Condiciones</p>\n<p>Ubicación: Zona Oriental, Santo Domingo<br>Salario: A discutir en entrevista<br>Beneficios: Beneficios de ley<br>Fecha estimada de inicio: Diciembre 2026</p>",
-        "requisitos_educativos": "high school",
-        "fecha_expiracion": "2027-01-23",
-        "fecha_publicacion_iso": "2026-11-24",
-        "salario_estructurado": null,
-        "puestos_disponibles": 1,
-        "modalidad_contrato": "FULL_TIME",
-        "email_contacto": "",
-        "telefono_contacto": ""
-      },
-      "fecha_publicacion": "2026-11-24",
-      "latitud": null,
-      "longitud": null,
-      "ubicacion_exacta": false,
-      "info_ubicacion": "No se encontraron coordenadas del sitio"
     },
     {
       "id_oferta": "3113055",

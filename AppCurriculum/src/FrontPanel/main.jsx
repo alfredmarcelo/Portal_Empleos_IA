@@ -879,7 +879,11 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
     const startTime = Date.now();
 
     try {
-      const resData = await postToBackend("/pruebas_frontend/", { prompt: query });
+      const resData = await postToBackend("/pruebas_frontend/", {
+        prompt: query,
+        usuario_id: usuarioId || "",
+        cv_id: cvSeleccionado || "automatico",
+      });
       console.log("Respuesta recibida del backend:", resData);
 
       if (!resData || resData.datos === "Vacio" || !resData.datos) {

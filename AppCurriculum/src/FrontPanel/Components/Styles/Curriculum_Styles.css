@@ -1200,7 +1200,7 @@
     margin-top: 0;
 }
 
-.cv-sheet-content > .cv-block:first-child {
+.cv-sheet-content>.cv-block:first-child {
     margin-top: 0;
 }
 

@@ -2129,13 +2129,12 @@ ${clone.innerHTML}
                                     {bloques.map((blk) => (
                                         <div
                                             key={blk.id}
-                                            className={`cv-block cv-measure-block ${
-                                                blk.blockKind === "header"
-                                                    ? "cv-block-header"
-                                                    : blk.blockKind === "section"
-                                                        ? "cv-block-section"
-                                                        : "cv-block-cont"
-                                            }`}
+                                            className={`cv-block cv-measure-block ${blk.blockKind === "header"
+                                                ? "cv-block-header"
+                                                : blk.blockKind === "section"
+                                                    ? "cv-block-section"
+                                                    : "cv-block-cont"
+                                                }`}
                                         >
                                             {blk.node}
                                         </div>
@@ -2160,13 +2159,12 @@ ${clone.innerHTML}
                                                 return (
                                                     <div
                                                         key={blk.id}
-                                                        className={`cv-block ${
-                                                            blk.blockKind === "header"
-                                                                ? "cv-block-header"
-                                                                : blk.blockKind === "section"
-                                                                    ? "cv-block-section"
-                                                                    : "cv-block-cont"
-                                                        }`}
+                                                        className={`cv-block ${blk.blockKind === "header"
+                                                            ? "cv-block-header"
+                                                            : blk.blockKind === "section"
+                                                                ? "cv-block-section"
+                                                                : "cv-block-cont"
+                                                            }`}
                                                     >
                                                         {blk.node}
                                                     </div>

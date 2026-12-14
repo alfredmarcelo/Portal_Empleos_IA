@@ -1,0 +1,14 @@
+{
+  "metadata": {
+    "portal": "VacantesRD",
+    "url_origen": "https://www.vacantesrd.com/vacantes",
+    "fecha_scraping": "2026-12-14T10:30:12.018322",
+    "total_vacantes": 0,
+    "filtros": {
+      "dias_max": 30,
+      "max_paginas": 10,
+      "provincia": "todas"
+    }
+  },
+  "vacantes": []
+}

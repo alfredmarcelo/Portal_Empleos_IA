@@ -57,31 +57,44 @@ def init_postulaciones_db():
     return coll_post, coll_bloq
 
 
+_PORTALES_INFO = (
+    ("empleateya", "Empléate Ya", ("empleate", "mt.gob.do", "rdtrabaja", "/#/empleo/")),
+    ("chiripas", "Chiripas", ("chiripas.com", "chiripas")),
+    ("computrabajo", "Computrabajo", ("computrabajo.com", "computrabajo")),
+    ("aldaba", "Aldaba", ("aldaba.com", "aldaba")),
+    ("tuempleord", "Tu Empleo RD", ("tuempleord.do", "tuempleord", "tu empleo")),
+    ("buscojobs", "Buscojobs RD", ("buscojobs.com.do", "buscojobs")),
+    ("vacantesrd", "VacantesRD", ("vacantesrd.com", "vacantesrd")),
+    ("corotos", "Corotos", ("corotos.com.do", "corotos")),
+    ("remotejobslat", "RemoteJobs.lat", ("remotejobs.lat", "remotejobslat")),
+    ("remotejobify", "RemoteJobify", ("remotejobify.app", "remotejobify")),
+    ("weremoto", "WeRemoto", ("weremoto.com", "weremoto")),
+    ("remotojob", "RemotoJob", ("remotojob.com", "remotojob")),
+    ("dailyremote", "DailyRemote", ("dailyremote.com", "dailyremote")),
+    ("himalayas", "Himalayas", ("himalayas.app", "himalayas")),
+    ("getonbrd", "GetOnBrd", ("getonbrd.com", "getonbrd")),
+    ("jobicy", "Jobicy", ("jobicy.com", "jobicy")),
+    ("weworkremotely", "WeWorkRemotely", ("weworkremotely.com", "weworkremotely")),
+    ("workingnomads", "WorkingNomads", ("workingnomads.com", "workingnomads")),
+    ("remotive", "Remotive", ("remotive.com", "remotive")),
+    ("remoteok", "RemoteOK", ("remoteok.com", "remoteok")),
+    ("greenhouse", "Greenhouse", ("greenhouse.io", "greenhouse")),
+    ("ashby", "Ashby", ("ashbyhq.com", "ashby")),
+)
+_PORTAL_DISPLAY_MAP = {slug: nom for slug, nom, _ in _PORTALES_INFO}
+
+
 def detectar_plataforma_url(url_oferta: str = "", url_postular: str = "", nombre_portal: str = "") -> str:
-    """Identifica el slug canónico de plataforma (`empleateya`, `chiripas`, `computrabajo`, `aldaba`, `tuempleord` o `trabajosdiarios`)."""
+    """Identifica el slug canónico del portal origen sin colisionar entre plataformas RD o remotas."""
     portal_raw = (nombre_portal or "").strip().lower()
-    if "empleate" in portal_raw or "mt.gob.do" in portal_raw or "rdtrabaja" in portal_raw:
-        return "empleateya"
-    if "chiripas" in portal_raw:
-        return "chiripas"
-    if "computrabajo" in portal_raw:
-        return "computrabajo"
-    if "aldaba" in portal_raw:
-        return "aldaba"
-    if "tuempleord" in portal_raw or "tu empleo" in portal_raw:
-        return "tuempleord"
+    for slug, _nom, tokens in _PORTALES_INFO:
+        if any(t in portal_raw for t in tokens):
+            return slug
     for u in (url_oferta or "", url_postular or ""):
         low = str(u or "").strip().lower()
-        if "empleateya.mt.gob.do" in low or "/#/empleo/" in low or "mt.gob.do" in low:
-            return "empleateya"
-        if "chiripas.com" in low:
-            return "chiripas"
-        if "computrabajo.com" in low:
-            return "computrabajo"
-        if "aldaba.com" in low:
-            return "aldaba"
-        if "tuempleord.do" in low:
-            return "tuempleord"
+        for slug, _nom, tokens in _PORTALES_INFO:
+            if any(t in low for t in tokens):
+                return slug
         if "trabajosdiarios.com" in low:
             return "trabajosdiarios"
     return "trabajosdiarios"
@@ -93,16 +106,8 @@ def resolver_nombre_portal_vacante(
     nombre_portal: str = "",
 ) -> str:
     plat = detectar_plataforma_url(url_oferta, url_postular, nombre_portal)
-    if plat == "empleateya":
-        return "Empléate Ya"
-    if plat == "chiripas":
-        return "Chiripas"
-    if plat == "computrabajo":
-        return "Computrabajo"
-    if plat == "aldaba":
-        return "Aldaba"
-    if plat == "tuempleord":
-        return "Tu Empleo RD"
+    if plat in _PORTAL_DISPLAY_MAP:
+        return _PORTAL_DISPLAY_MAP[plat]
     return (nombre_portal or "").strip() or "TrabajosDiarios"
 
 
@@ -131,13 +136,29 @@ def extraer_id_numerico_vacante(
         m_al = re.search(r"[?&#]oferta=(\d+)", s, re.IGNORECASE)
         if m_al and "aldaba.com" in s_low:
             return m_al.group(1)
+        m_bj = re.search(r"-ID-(\d+)(?:[/?#]|$)", s, re.IGNORECASE)
+        if m_bj and "buscojobs.com" in s_low:
+            return m_bj.group(1)
+        m_rjl = re.search(r"/job-offers/(\d+)(?:-|[/?#]|$)", s)
+        if m_rjl and "remotejobs.lat" in s_low:
+            return m_rjl.group(1)
+        m_cor = re.search(r"/anuncio/[^?#]+-([a-z0-9]{5,12})(?:[?#]|$)", s_low)
+        if m_cor and "corotos.com" in s_low:
+            return m_cor.group(1)
+        m_vrd = re.search(r"/vacantes/[^?#]+-([a-z0-9]{4,10})(?:[/?#]|$)", s_low)
+        if m_vrd and "vacantesrd.com" in s_low:
+            return m_vrd.group(1)
+        m_dr = re.search(r"/remote-job/[^?#]+-(\d+)(?:[/?#]|$)", s_low)
+        if m_dr and "dailyremote.com" in s_low:
+            return m_dr.group(1)
+        m_rjf = re.search(r"/jobs/([0-9a-fA-F-]{32,36})(?:[/?#]|$)", s_low)
+        if m_rjf and "remotejobify.app" in s_low:
+            return m_rjf.group(1)
         m = re.search(r"/(?:trabajo|candidatos)(?:/postular)?/(\d+)", s)
         if m:
             return m.group(1)
     id_str = str(id_oferta or "").strip()
     if id_str and id_str.lower() not in ("none", "null", "undefined"):
-        if re.match(r"^\d+$", id_str):
-            return id_str
         return id_str
     return ""
 
@@ -161,10 +182,10 @@ def resolver_vacante_key(
 ) -> str:
     """Construye una clave canónica y estable por vacante para deduplicación."""
     plat = detectar_plataforma_url(url_oferta, url_postular, nombre_portal)
-    pref = f"{plat}:" if plat in ("empleateya", "chiripas", "computrabajo", "aldaba", "tuempleord") else ""
+    pref = f"{plat}:" if plat != "trabajosdiarios" else ""
     id_norm = extraer_id_numerico_vacante(id_oferta=id_oferta, url_oferta=url_oferta, url_postular=url_postular)
     if id_norm:
-        if id_norm.startswith(("empleateya:", "chiripas:", "computrabajo:", "aldaba:", "tuempleord:")):
+        if ":" in id_norm:
             p_tag, p_id = id_norm.split(":", 1)
             return f"{p_tag}:id:{p_id}"
         return f"{pref}id:{id_norm}"

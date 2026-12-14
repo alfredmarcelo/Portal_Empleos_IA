@@ -50,6 +50,14 @@ DEFAULT_JSON_CANDIDATES = [
     os.path.join(BASE_DIR, "Scrap/vacantes_empleateya.json"),
     os.path.join(BASE_DIR, "Scrap/vacantes_trabajosdiarios.json"),
     os.path.join(BASE_DIR, "Scrap/vacantes_tuempleord.json"),
+    os.path.join(BASE_DIR, "Scrap/vacantes_buscojobs.json"),
+    os.path.join(BASE_DIR, "Scrap/vacantes_vacantesrd.json"),
+    os.path.join(BASE_DIR, "Scrap/vacantes_corotos.json"),
+    os.path.join(BASE_DIR, "Scrap/vacantes_remotejobslat.json"),
+    os.path.join(BASE_DIR, "Scrap/vacantes_remotejobify.json"),
+    os.path.join(BASE_DIR, "Scrap/vacantes_weremoto.json"),
+    os.path.join(BASE_DIR, "Scrap/vacantes_remotos_web.json"),
+    os.path.join(BASE_DIR, "Scrap/vacantes_remotos_api.json"),
     os.path.join(BASE_DIR, "Scrap/vacantes_santo_domingo_este.json"),
     os.path.join(BASE_DIR, "Aplicacion_automatica/vacantes_santo_domingo_este.json"),
     os.path.join(BASE_DIR, "prueba_vacantes.json"),
@@ -344,7 +352,7 @@ def insertar_vacantes_en_qdrant(
                 plat_q = detectar_plataforma_url(url_chk, url_post_chk, portal_chk)
                 cid_q = (
                     f"{plat_q}:id:{id_norm_q}"
-                    if plat_q in ("empleateya", "chiripas", "computrabajo", "aldaba", "tuempleord") and id_norm_q
+                    if plat_q != "trabajosdiarios" and id_norm_q
                     else (f"id:{id_norm_q}" if id_norm_q else "")
                 )
                 url_n_q = _normalizar_url(url_chk).lower()

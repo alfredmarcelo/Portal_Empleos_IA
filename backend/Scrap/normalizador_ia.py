@@ -131,43 +131,58 @@ def extraer_telefonos_rd(texto: Optional[str]) -> List[str]:
 
 
 def normalizar_sueldo_resumido(texto: Any, num: Any = 0) -> str:
-    """Normaliza el sueldo a un formato compacto y consistente: 'RD$ 25,000', 'RD$ 20,000 - 35,000' o 'A convenir'."""
+    """Normaliza el sueldo a formato compacto consistente ('RD$ 25,000', 'US$ 2,500', o 'A convenir')."""
     s = str(texto or "").strip()
     try:
         val_num = int(float(num)) if num is not None else 0
     except (ValueError, TypeError):
         val_num = 0
 
-    if s.lower() in ["", "no especificado", "desconocido", "none", "null", "0", "0 dop", "a convenir", "a discutir"]:
+    es_usd = bool(re.search(r'(?:us\$|\busd\b)', s, re.IGNORECASE))
+    pref = "US$" if es_usd else "RD$"
+    min_umbral = 100 if es_usd else 1000
+
+    if s.lower() in ["", "no especificado", "desconocido", "none", "null", "0", "0 dop", "0 usd", "a convenir", "a discutir"]:
         if val_num >= 1000:
-            return f"RD$ {val_num:,}"
+            return f"{pref} {val_num:,}"
         return "A convenir"
 
-    # Rango salarial (ej. 20,000 a 35,000)
-    m_range = re.search(r'(?:(?:RD|DOP|US)?\$)?\s*([\d,]+)\s*(?:a|-|hasta)\s*(?:(?:RD|DOP|US)?\$)?\s*([\d,]+)', s, re.IGNORECASE)
+    # Tarifa por hora explícita en USD (ej. US$ 15/h o US$ 40 - 60/h)
+    if es_usd and re.search(r'(?:/\s*hr?\b|an?\s+hour|por\s+hora|hourly)', s, re.IGNORECASE):
+        m_hr_r = re.search(
+            r'(\d+(?:\.\d{1,2})?)\s*(?:-|–|a|hasta)\s*(?:us\$|\busd\b|\$)?\s*(\d+(?:\.\d{1,2})?)',
+            s,
+            re.IGNORECASE,
+        )
+        if m_hr_r:
+            return f"US$ {m_hr_r.group(1)} - {m_hr_r.group(2)}/h"
+        m_hr = re.search(r'(\d+(?:\.\d{1,2})?)', s)
+        if m_hr:
+            return f"US$ {m_hr.group(1)}/h"
+
+    # Rango salarial (ej. 20,000 a 35,000 o US$ 1,500 - 3,000)
+    m_range = re.search(r'(?:(?:RD|DOP|US)?\$|USD)?\s*([\d,]+)\s*(?:a|-|hasta|–)\s*(?:(?:RD|DOP|US)?\$|USD)?\s*([\d,]+)', s, re.IGNORECASE)
     if m_range:
         try:
             n1 = int(m_range.group(1).replace(',', ''))
             n2 = int(m_range.group(2).replace(',', ''))
-            if n1 >= 1000 and n2 >= 1000:
-                pref = "US$" if "us" in s.lower() else "RD$"
+            if n1 >= min_umbral and n2 >= min_umbral:
                 return f"{pref} {n1:,} - {n2:,}"
         except ValueError:
             pass
 
     # Monto numérico único
-    m_num = re.search(r'(?:(?:RD|DOP|US)?\$)?\s*([\d,]{4,}(?:\.\d{2})?)', s, re.IGNORECASE)
+    m_num = re.search(r'(?:(?:RD|DOP|US)?\$|USD)?\s*([\d,]{3,}(?:\.\d{2})?)', s, re.IGNORECASE)
     if m_num:
         try:
             n = int(float(m_num.group(1).replace(',', '')))
-            if n >= 1000:
-                pref = "US$" if "us" in s.lower() else "RD$"
+            if n >= min_umbral:
                 return f"{pref} {n:,}"
         except ValueError:
             pass
 
-    if val_num >= 1000:
-        return f"RD$ {val_num:,}"
+    if val_num >= min_umbral:
+        return f"{pref} {val_num:,}"
 
     return "A convenir"
 
@@ -218,8 +233,31 @@ def normalizar_empresa_resumida(empresa_raw: Any, email: str = "", puesto: str =
 
 
 def normalizar_ubicacion_resumida(ubicacion_raw: Any, ciudad_raw: str = "", provincia_raw: str = "") -> str:
-    """Normaliza la ubicación al formato resumido: '[Sector], [Ciudad]' o '[Ciudad]' (sin República Dominicana)."""
+    """Normaliza la ubicación al formato resumido: '[Sector], [Ciudad]' o preserva etiquetas 'Remoto (...)'."""
     u = str(ubicacion_raw or ciudad_raw or provincia_raw or "Santo Domingo").strip()
+
+    # Preservar ubicaciones remotas / internacionales sin forzar Santo Domingo ni alterar siglas
+    if re.search(r'\b(remoto|remote|latam|latin\s*america|worldwide|anywhere|americas|ee\.?\s*uu|usa|united\s*states|global)\b', u, re.IGNORECASE):
+        u_clean = re.sub(r'\s+', ' ', u).strip(" ,.-")
+        siglas = {"latam": "LATAM", "usa": "USA", "rd": "RD", "ee.": "EE.", "uu.": "UU.", "ee.uu.": "EE.UU.", "uk": "UK"}
+        conectores = {"de", "del", "la", "el", "en", "y", "o", "/"}
+        palabras_fmt = []
+        for idx, tok in enumerate(u_clean.split()):
+            low = tok.lower()
+            inner = low.strip("()")
+            if inner in siglas:
+                tok_fmt = tok.upper() if "(" not in tok else tok.replace(tok.strip("()"), siglas[inner])
+            elif idx > 0 and low in conectores:
+                tok_fmt = low
+            elif tok.startswith("(") and len(tok) > 1:
+                sub = tok[1:].strip(")")
+                suf = ")" if tok.endswith(")") else ""
+                sub_fmt = siglas.get(sub.lower(), sub.capitalize())
+                tok_fmt = f"({sub_fmt}{suf}"
+            else:
+                tok_fmt = tok.capitalize()
+            palabras_fmt.append(tok_fmt)
+        return " ".join(palabras_fmt) or "Remoto"
 
     # Eliminar mención de país
     u = re.sub(r'[\s,]+(Rep[uú]blica\s+Dominicana|Rep\.?\s*Dom\.?|R\.?D\.?)\.?$', '', u, flags=re.IGNORECASE).strip()

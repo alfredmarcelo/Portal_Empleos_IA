@@ -69,8 +69,15 @@ def _puntuar_calidad_extraccion(texto: str) -> float:
     return score
 
 
+def _normalizar_url_cmp(url: Any) -> str:
+    s = str(url or "").strip().lower()
+    s = re.sub(r"^https?://", "", s)
+    s = re.sub(r"^www\.", "", s)
+    return s.rstrip("/")
+
+
 def extract_text_from_pdf(file_bytes: bytes) -> str:
-    """Extrae texto y enlaces URI de un PDF combinando pdftotext lineal, -layout y pypdf."""
+    """Extrae texto y enlaces URI de un PDF combinando pdftotext lineal, -layout y pypdf sin duplicar URLs."""
     candidatos: List[str] = []
 
     for args in (["pdftotext", "-", "-"], ["pdftotext", "-layout", "-", "-"]):
@@ -105,8 +112,15 @@ def extract_text_from_pdf(file_bytes: bytes) -> str:
 
     mejor = _limpiar_lineas_texto(mejor)
     if enlaces_pdf:
-        mejor_low = mejor.lower()
-        extras = [u for u in enlaces_pdf if u.lower() not in mejor_low]
+        mejor_cmp = re.sub(r"\s+", "", mejor.lower())
+        extras = []
+        vistos_cmp = set()
+        for u in enlaces_pdf:
+            u_cmp = _normalizar_url_cmp(u)
+            if not u_cmp or u_cmp in vistos_cmp or u_cmp in mejor_cmp:
+                continue
+            vistos_cmp.add(u_cmp)
+            extras.append(u)
         if extras:
             mejor = (mejor + "\n\nENLACES DETECTADOS EN DOCUMENTO:\n" + "\n".join(extras)).strip()
     return mejor
@@ -167,15 +181,19 @@ def extract_text_from_docx(file_bytes: bytes) -> str:
             for p in doc.paragraphs:
                 _agregar(p.text)
 
-        # 3. Hipervínculos externos embebidos en relaciones del DOCX
+        # 3. Hipervínculos externos embebidos en relaciones del DOCX (sin repetir los ya visibles)
         enlaces_docx: List[str] = []
+        texto_cmp = re.sub(r"\s+", "", " ".join(bloques).lower())
+        vistos_enlaces_cmp = set()
         try:
             for rel in doc.part.rels.values():
                 if "hyperlink" in str(rel.reltype).lower():
                     tgt = str(rel.target_ref or "").strip()
                     if tgt.startswith("mailto:"):
                         tgt = tgt[7:].strip()
-                    if tgt and tgt not in vistos:
+                    tgt_cmp = _normalizar_url_cmp(tgt)
+                    if tgt and tgt_cmp and tgt_cmp not in texto_cmp and tgt_cmp not in vistos_enlaces_cmp:
+                        vistos_enlaces_cmp.add(tgt_cmp)
                         enlaces_docx.append(tgt)
         except Exception:
             pass
@@ -597,7 +615,7 @@ def heuristic_cv_parser(raw_text: str, filename: str) -> Dict[str, Any]:
     idiomas_nombres = {x["idioma"].lower() for x in idiomas}
 
     habilidades: List[str] = []
-    seen_sk = set()
+    seen_sk_norm: List[str] = []
     for ln in secciones.get("habilidades", []):
         # Remover prefijo de categoría tipo "Lenguajes:" o "Frameworks:"
         body_ln = re.sub(r"^[^:]{2,35}:\s*", "", ln) if ":" in ln else ln
@@ -606,14 +624,15 @@ def heuristic_cv_parser(raw_text: str, filename: str) -> Dict[str, Any]:
             continue
         for item in re.split(r"[,;|•\u2022]+", body_ln):
             sk = item.strip(" .-•*")
-            if not sk or len(sk) > 55:
+            if _es_habilidad_redundante_o_ruido(sk, seen_sk_norm, idiomas_nombres):
                 continue
-            sk_low = sk.lower()
-            if any(idn in sk_low for idn in idiomas_nombres):
-                continue
-            if sk_low not in seen_sk:
-                seen_sk.add(sk_low)
-                habilidades.append(sk)
+            seen_sk_norm.append(_norm_txt(sk))
+            habilidades.append(sk)
+
+    experiencia = _deduplicar_experiencia_lista(experiencia)
+    proyectos = _deduplicar_proyectos_lista(proyectos, contacto["enlaces"], experiencia)
+    educacion, certificaciones = _deduplicar_educacion_y_certificaciones(educacion, certificaciones)
+    resumen = _deduplicar_oraciones_texto(resumen)
 
     return {
         "id": int(time.time() * 1000),
@@ -640,49 +659,239 @@ def heuristic_cv_parser(raw_text: str, filename: str) -> Dict[str, Any]:
     }
 
 
-def _normalizar_lista_vinetas_simple(desc: Any) -> str:
+_CABECERAS_HABILIDADES_BASURA = {
+    "lenguajes", "lenguajes de programacion", "lenguaje de programacion",
+    "frameworks", "librerias", "frameworks y librerias",
+    "front end", "frontend", "front end frameworks y librerias", "frontend frameworks",
+    "back end", "backend", "backend frameworks y librerias", "backend frameworks",
+    "base de datos", "bases de datos", "database", "databases",
+    "sistemas operativos", "sistema operativo", "operating systems",
+    "redes", "redes y sistemas", "sistemas y redes", "infraestructura",
+    "herramientas", "tools", "software", "tecnologias", "tecnologias y herramientas",
+    "habilidades", "habilidades tecnicas", "habilidades blandas", "competencias",
+    "conocimientos", "aptitudes", "idiomas", "languages", "otros", "general",
+}
+
+
+def _deduplicar_vinetas_lista(desc: Any, excluir_textos: Optional[set] = None) -> str:
+    """Normaliza viñetas eliminando líneas idénticas, casi duplicadas o enlaces redundantes."""
     if isinstance(desc, list):
         lines = [str(b).strip() for b in desc if str(b).strip()]
     else:
         raw = re.sub(r"\s*[•\u2022]\s+", "\n• ", str(desc or ""))
         lines = [l.strip() for l in raw.splitlines() if l.strip()]
     salida = []
+    vistos = set()
+    excl = excluir_textos or set()
     for ln in lines:
         limpia = re.sub(r"^[•\-\*\u2022]+\s*", "", ln).strip()
-        if limpia:
-            salida.append(f"• {limpia}")
+        if not limpia:
+            continue
+        k = _norm_txt(limpia)
+        k_url = _normalizar_url_cmp(limpia)
+        if not k or k in vistos or k in excl or (k_url and k_url in excl):
+            continue
+        vistos.add(k)
+        salida.append(f"• {limpia}")
     return "\n".join(salida)
 
 
+def _normalizar_lista_vinetas_simple(desc: Any) -> str:
+    return _deduplicar_vinetas_lista(desc)
+
+
+def _es_habilidad_redundante_o_ruido(sk: str, skills_existentes_norm: List[str], idiomas_vistos: set) -> bool:
+    """Filtra encabezados sueltos, oraciones largas, idiomas repetidos y duplicados aproximados."""
+    from difflib import SequenceMatcher
+
+    sk_clean = str(sk or "").strip()
+    if not sk_clean or len(sk_clean) < 2 or len(sk_clean) > 48 or len(sk_clean.split()) > 6:
+        return True
+    # Descartar fragmentos con paréntesis desbalanceados típicos de cortes heurísticos (ej. "Python (Django")
+    if sk_clean.count("(") != sk_clean.count(")"):
+        return True
+
+    k = _norm_txt(sk_clean)
+    if not k or k in _CABECERAS_HABILIDADES_BASURA:
+        return True
+    if sk_clean.lower().startswith(("http://", "https://", "www.")) or "@" in sk_clean:
+        return True
+    if any(re.search(r"(?:^|[^a-z0-9])" + re.escape(iv) + r"(?:$|[^a-z0-9])", k) for iv in idiomas_vistos):
+        return True
+
+    for ex_n in skills_existentes_norm:
+        if k == ex_n:
+            return True
+        if len(k) >= 5 and len(ex_n) >= 5:
+            if SequenceMatcher(None, k, ex_n).ratio() >= 0.88:
+                return True
+            # Evitar variantes triviales singular/plural ("base de datos" vs "bases de datos")
+            if k.rstrip("s") == ex_n.rstrip("s"):
+                return True
+    return False
+
+
+def _deduplicar_oraciones_texto(texto: str) -> str:
+    """Elimina oraciones o líneas repetidas dentro del resumen."""
+    raw = str(texto or "").strip()
+    if not raw:
+        return ""
+    partes = [p.strip() for p in re.split(r"(?<=[.!?])\s+|\n+", raw) if p.strip()]
+    unicas: List[str] = []
+    vistas = set()
+    for p in partes:
+        k = _norm_txt(p)
+        if k and k not in vistas:
+            vistas.add(k)
+            unicas.append(p)
+    return " ".join(unicas)
+
+
+def _deduplicar_experiencia_lista(exp_list: List[Dict[str, str]]) -> List[Dict[str, str]]:
+    """Fusiona o descarta puestos duplicados por (empresa, puesto, periodo)."""
+    unicas: List[Dict[str, str]] = []
+    mapa_idx: Dict[str, int] = {}
+    for exp in exp_list:
+        puesto = str(exp.get("puesto") or "").strip()
+        empresa = str(exp.get("empresa") or "").strip()
+        periodo = str(exp.get("periodo") or "").strip()
+        desc = _deduplicar_vinetas_lista(exp.get("descripcion") or "")
+        if not (puesto or empresa or desc):
+            continue
+        clave = f"{_norm_txt(puesto)}|{_norm_txt(empresa)}|{_norm_txt(periodo)}"
+        if clave in mapa_idx:
+            i_prev = mapa_idx[clave]
+            if len(desc) > len(unicas[i_prev].get("descripcion", "")):
+                unicas[i_prev]["descripcion"] = desc
+            continue
+        mapa_idx[clave] = len(unicas)
+        unicas.append({"puesto": puesto, "empresa": empresa, "periodo": periodo, "descripcion": desc})
+    return unicas
+
+
+def _deduplicar_proyectos_lista(
+    proj_list: List[Dict[str, str]],
+    enlaces_final: Dict[str, str],
+    exp_list: List[Dict[str, str]],
+) -> List[Dict[str, str]]:
+    """Elimina proyectos duplicados, enlaces repetidos de perfil (GitHub/LinkedIn) o solapes con experiencia."""
+    enlaces_norm = {_normalizar_url_cmp(v) for v in enlaces_final.values() if v}
+    exp_claves = {f"{_norm_txt(e.get('puesto'))}|{_norm_txt(e.get('empresa'))}" for e in exp_list}
+    vistos_nom = set()
+    vistos_urls = set()
+    salida: List[Dict[str, str]] = []
+
+    for pr in proj_list:
+        nombre = str(pr.get("nombre") or "").strip()
+        rol = str(pr.get("rol") or "").strip()
+        periodo = str(pr.get("periodo") or "").strip()
+        nom_url = _normalizar_url_cmp(nombre) if re.match(r"^(?:https?://|www\.)", nombre, re.I) else ""
+        excluir = set()
+        if nombre:
+            excluir.add(_norm_txt(nombre))
+        if nom_url:
+            excluir.add(nom_url)
+        desc = _deduplicar_vinetas_lista(pr.get("descripcion") or "", excluir_textos=excluir)
+
+        # Descartar si el proyecto es solo un enlace crudo de perfil (ya va en enlaces) sin aporte real
+        if nom_url and nom_url in enlaces_norm and not desc:
+            continue
+        if nom_url and not desc and (not rol or _norm_txt(rol) in ("repositorio", "repositorio personal", "github", "linkedin", "portafolio")):
+            continue
+        if not nombre and not desc:
+            continue
+
+        nom_k = _norm_txt(nombre)
+        if nom_k and nom_k in vistos_nom:
+            continue
+        if nom_url and nom_url in vistos_urls:
+            continue
+        if f"{nom_k}|{_norm_txt(rol)}" in exp_claves:
+            continue
+
+        if nom_k:
+            vistos_nom.add(nom_k)
+        if nom_url:
+            vistos_urls.add(nom_url)
+        salida.append({"nombre": nombre, "rol": rol, "periodo": periodo, "descripcion": desc})
+    return salida
+
+
+def _deduplicar_educacion_y_certificaciones(
+    edu_list: List[Dict[str, str]],
+    cert_list: List[Dict[str, str]],
+) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
+    """Deduplica formación y cursos internamente y evita repetir cursos dentro de educación."""
+    certs_clean: List[Dict[str, str]] = []
+    certs_vistos = set()
+    for c in cert_list:
+        tit = str(c.get("titulo") or "").strip()
+        inst = str(c.get("institucion") or "").strip()
+        per = str(c.get("periodo") or "").strip()
+        if not (tit or inst):
+            continue
+        k = f"{_norm_txt(tit)}|{_norm_txt(inst)}"
+        if k in certs_vistos or (_norm_txt(tit) and _norm_txt(tit) in {_norm_txt(x["titulo"]) for x in certs_clean}):
+            continue
+        certs_vistos.add(k)
+        certs_clean.append({"titulo": tit, "institucion": inst, "periodo": per})
+
+    titulos_cert_norm = {_norm_txt(c["titulo"]) for c in certs_clean if c["titulo"]}
+    edu_clean: List[Dict[str, str]] = []
+    edu_vistos = set()
+    for ed in edu_list:
+        tit = str(ed.get("titulo") or "").strip()
+        inst = str(ed.get("institucion") or "").strip()
+        per = str(ed.get("periodo") or "").strip()
+        if not (tit or inst):
+            continue
+        tit_k = _norm_txt(tit)
+        k = f"{tit_k}|{_norm_txt(inst)}"
+        if k in edu_vistos or (tit_k and tit_k in titulos_cert_norm):
+            continue
+        if tit_k and any(tit_k == _norm_txt(x["titulo"]) and _norm_txt(inst) == _norm_txt(x["institucion"]) for x in edu_clean):
+            continue
+        edu_vistos.add(k)
+        edu_clean.append({"titulo": tit, "institucion": inst, "periodo": per})
+    return edu_clean, certs_clean
+
+
 def _complementar_extraccion_deterministica(parsed: Dict[str, Any], raw_text: str, filename: str) -> Dict[str, Any]:
-    """Combina el JSON del LLM con extracción determinística para garantizar cero datos perdidos ni alucinados."""
+    """Combina el JSON del LLM con respaldo determinístico y elimina datos redundantes entre secciones."""
     heur = heuristic_cv_parser(raw_text, filename)
     h_d = heur["datos"]
     d = parsed.get("datos") if isinstance(parsed.get("datos"), dict) else {}
     corpus_low = _norm_txt(raw_text)
 
-    # 1. Datos de contacto y cabecera
+    # 1. Datos de contacto y cabecera (deduplicando oraciones del resumen)
     contacto_rx = _extraer_contacto_y_enlaces_regex(raw_text)
     d["nombreCompleto"] = str(d.get("nombreCompleto") or "").strip() or h_d["nombreCompleto"]
     d["profesionTitulo"] = str(d.get("profesionTitulo") or "").strip() or h_d["profesionTitulo"]
     d["email"] = str(d.get("email") or "").strip() or contacto_rx["email"]
     d["telefono"] = str(d.get("telefono") or "").strip() or contacto_rx["telefono"]
     d["ubicacion"] = str(d.get("ubicacion") or "").strip() or contacto_rx["ubicacion"]
-    d["resumen"] = str(d.get("resumen") or "").strip() or h_d["resumen"]
+    d["resumen"] = _deduplicar_oraciones_texto(str(d.get("resumen") or "").strip() or h_d["resumen"])
 
-    # 2. Enlaces estructurados
+    # 2. Enlaces estructurados (deduplicando URLs equivalentes)
     enlaces_ia = d.get("enlaces") if isinstance(d.get("enlaces"), dict) else {}
     enlaces_final = {}
+    enlaces_vistos_cmp = set()
     for k in ("linkedin", "github", "portafolio"):
         val_ia = str(enlaces_ia.get(k) or "").strip()
         val_rx = str(contacto_rx["enlaces"].get(k) or "").strip()
-        if val_ia and _norm_txt(val_ia.replace("https://", "").replace("http://", "").rstrip("/")) in corpus_low:
-            enlaces_final[k] = val_ia
+        if val_ia and _normalizar_url_cmp(val_ia) in corpus_low.replace(" ", ""):
+            cand = val_ia
         else:
-            enlaces_final[k] = val_rx or val_ia
+            cand = val_rx or val_ia
+        cand_cmp = _normalizar_url_cmp(cand)
+        if cand and cand_cmp not in enlaces_vistos_cmp:
+            enlaces_vistos_cmp.add(cand_cmp)
+            enlaces_final[k] = cand
+        else:
+            enlaces_final[k] = ""
     d["enlaces"] = enlaces_final
 
-    # 3. Experiencia laboral (normalizar descripción sin borrar puestos ni omitir heurística)
+    # 3. Experiencia laboral (deduplicando puestos y viñetas repetidas)
     exp_list = []
     if isinstance(d.get("experiencia"), list):
         for exp in d["experiencia"]:
@@ -691,19 +900,14 @@ def _complementar_extraccion_deterministica(parsed: Dict[str, Any], raw_text: st
             puesto = str(exp.get("puesto") or exp.get("cargo") or "").strip()
             empresa = str(exp.get("empresa") or "").strip()
             periodo = str(exp.get("periodo") or "").strip()
-            desc = _normalizar_lista_vinetas_simple(exp.get("descripcion") or "")
+            desc = _deduplicar_vinetas_lista(exp.get("descripcion") or "")
             if puesto or empresa or desc:
-                exp_list.append({
-                    "puesto": puesto,
-                    "empresa": empresa,
-                    "periodo": periodo,
-                    "descripcion": desc,
-                })
+                exp_list.append({"puesto": puesto, "empresa": empresa, "periodo": periodo, "descripcion": desc})
     if not exp_list and h_d.get("experiencia"):
         exp_list = h_d["experiencia"]
-    d["experiencia"] = exp_list
+    d["experiencia"] = _deduplicar_experiencia_lista(exp_list)
 
-    # 4. Proyectos (usar schema exacto de Curriculum_Screen: nombre, rol, periodo, descripcion)
+    # 4. Proyectos (sin repetir enlaces de perfil ni puestos ya listados en experiencia)
     proj_list = []
     if isinstance(d.get("proyectos"), list):
         for pr in d["proyectos"]:
@@ -712,14 +916,14 @@ def _complementar_extraccion_deterministica(parsed: Dict[str, Any], raw_text: st
             nombre = str(pr.get("nombre") or pr.get("titulo") or pr.get("puesto") or "").strip()
             rol = str(pr.get("rol") or pr.get("tecnologias") or pr.get("empresa") or "").strip()
             periodo = str(pr.get("periodo") or "").strip()
-            desc = _normalizar_lista_vinetas_simple(pr.get("descripcion") or "")
+            desc = _deduplicar_vinetas_lista(pr.get("descripcion") or "")
             if nombre or desc:
                 proj_list.append({"nombre": nombre, "rol": rol, "periodo": periodo, "descripcion": desc})
     if not proj_list and h_d.get("proyectos"):
         proj_list = h_d["proyectos"]
-    d["proyectos"] = proj_list
+    d["proyectos"] = _deduplicar_proyectos_lista(proj_list, enlaces_final, d["experiencia"])
 
-    # 5. Educación académica
+    # 5 y 6. Educación y Certificaciones (deduplicación interna y cruzada)
     edu_list = []
     if isinstance(d.get("educacion"), list):
         for ed in d["educacion"]:
@@ -732,9 +936,7 @@ def _complementar_extraccion_deterministica(parsed: Dict[str, Any], raw_text: st
                 edu_list.append({"titulo": tit, "institucion": inst, "periodo": per})
     if not edu_list and h_d.get("educacion"):
         edu_list = h_d["educacion"]
-    d["educacion"] = edu_list
 
-    # 6. Certificaciones (preservar en su sección dedicada sin borrarlas)
     cert_list = []
     if isinstance(d.get("certificaciones"), list):
         for cert in d["certificaciones"]:
@@ -747,9 +949,10 @@ def _complementar_extraccion_deterministica(parsed: Dict[str, Any], raw_text: st
                 cert_list.append({"titulo": tit, "institucion": inst, "periodo": per})
     if not cert_list and h_d.get("certificaciones"):
         cert_list = h_d["certificaciones"]
-    d["certificaciones"] = cert_list
 
-    # 7. Idiomas (fusionar LLM + regex verificando existencia en el texto)
+    d["educacion"], d["certificaciones"] = _deduplicar_educacion_y_certificaciones(edu_list, cert_list)
+
+    # 7. Idiomas (fusionar LLM + regex verificando existencia sin duplicar)
     idiomas_final: List[Dict[str, str]] = []
     idi_vistos = set()
     ia_idiomas = d.get("idiomas") if isinstance(d.get("idiomas"), list) else []
@@ -776,29 +979,49 @@ def _complementar_extraccion_deterministica(parsed: Dict[str, Any], raw_text: st
                     ex["nivel"] = lvl
     d["idiomas"] = idiomas_final
 
-    # 8. Habilidades (fusionar LLM + heurística sin duplicar ni omitir)
+    # 8. Habilidades: priorizar lista limpia del LLM, filtrar cabeceras/frases/duplicados y completar solo faltantes reales
     skills_final: List[str] = []
-    seen_sk = set()
+    seen_sk_list: List[str] = []
     ia_skills = d.get("habilidades") if isinstance(d.get("habilidades"), list) else []
-    for raw_sk in ia_skills + h_d.get("habilidades", []):
+    for raw_sk in ia_skills:
         sk = str(raw_sk or "").strip()
-        if not sk:
+        if _es_habilidad_redundante_o_ruido(sk, seen_sk_list, idi_vistos):
             continue
-        k = _norm_txt(sk)
-        if any(re.search(r"(?:^|[^a-z0-9])" + re.escape(iv) + r"(?:$|[^a-z0-9])", k) for iv in idi_vistos):
+        seen_sk_list.append(_norm_txt(sk))
+        skills_final.append(sk)
+
+    # Solo usar respaldo heurístico para habilidades atómicas genuinas que no fueron cubiertas ya por el LLM
+    for raw_sk in h_d.get("habilidades", []):
+        sk = str(raw_sk or "").strip()
+        if _es_habilidad_redundante_o_ruido(sk, seen_sk_list, idi_vistos):
             continue
-        if k not in seen_sk:
-            seen_sk.add(k)
-            skills_final.append(sk)
+        sk_n = _norm_txt(sk)
+        if len(ia_skills) >= 3 and any(sk_n in ex or ex in sk_n for ex in seen_sk_list if len(ex) >= 3):
+            continue
+        seen_sk_list.append(sk_n)
+        skills_final.append(sk)
     d["habilidades"] = skills_final
+
+    # Deduplicar subtítulo de tarjeta (" • ")
+    prof_raw = str(parsed.get("profesion") or "").strip()
+    if prof_raw:
+        partes_p = []
+        vistos_p = set()
+        for part in re.split(r"\s*[•|/]+\s*", prof_raw):
+            pt = part.strip()
+            pk = _norm_txt(pt)
+            if pt and pk not in vistos_p:
+                vistos_p.add(pk)
+                partes_p.append(pt)
+        prof_final = " • ".join(partes_p[:3])
+    else:
+        prof_final = " • ".join(skills_final[:3]) if skills_final else d["profesionTitulo"]
 
     # Metadatos estables
     return {
         "id": int(time.time() * 1000),
         "nombre": str(parsed.get("nombre") or "").strip() or f"CV {d['nombreCompleto']}",
-        "profesion": str(parsed.get("profesion") or "").strip() or (
-            " • ".join(skills_final[:3]) if skills_final else d["profesionTitulo"]
-        ),
+        "profesion": prof_final,
         "fecha": "Importado con IA",
         "principal": False,
         "formato": parsed.get("formato") or "harvard",
@@ -821,15 +1044,15 @@ async def parse_cv_with_qwen(raw_text: str, filename: str) -> Dict[str, Any]:
 
     user_prompt = f"""Extrae absolutamente toda la información real del siguiente currículum en JSON estricto.
 
-REGLAS OBLIGATORIAS:
-1. "experiencia": UN elemento por cada empleo, cargo, pasantía o trabajo freelance del texto (sin omitir ninguno ni fusionar cargos distintos). Conserva todas las viñetas/funciones originales en "descripcion" separadas por "\\n" comenzando por "• ".
-2. "proyectos": Si menciona proyectos personales, freelance o portafolio, extráelos aquí con keys exactas: "nombre", "rol", "periodo", "descripcion" (viñetas "• ").
-3. "educacion": UN elemento por cada carrera, licenciatura, ingeniería, maestría o formación técnica formal ("titulo", "institucion", "periodo").
-4. "certificaciones": UN elemento por cada curso, diplomado, licencia o certificación profesional ("titulo", "institucion", "periodo").
+REGLAS OBLIGATORIAS (CERO REDUNDANCIA):
+1. "experiencia": UN elemento único por cada empleo, cargo, pasantía o trabajo freelance del texto (sin omitir ninguno ni repetir el mismo cargo dos veces). Conserva viñetas únicas en "descripcion" separadas por "\\n" comenzando por "• " sin repetir frases idénticas.
+2. "proyectos": Si menciona proyectos personales o portafolio con contenido real, extráelos con keys exactas: "nombre", "rol", "periodo", "descripcion" (viñetas "• "). PROHIBIDO repetir un empleo aquí ni convertir la URL de GitHub/LinkedIn (que ya va en "enlaces") en un proyecto vacío sin descripción propia.
+3. "educacion": UN elemento por cada carrera, licenciatura, ingeniería, maestría o formación técnica formal ("titulo", "institucion", "periodo"). No repitas aquí cursos que ya van en "certificaciones".
+4. "certificaciones": UN elemento único por cada curso, diplomado, licencia o certificación profesional ("titulo", "institucion", "periodo").
 5. "idiomas": Lista [{{"idioma": "...", "nivel": "..."}}] con los idiomas mencionados y su nivel si aparece.
-6. "enlaces": URLs reales de LinkedIn, GitHub y portafolio/web presentes en el texto o en 'ENLACES DETECTADOS'.
-7. "habilidades": TODAS las habilidades técnicas, herramientas, software, frameworks, metodologías y competencias blandas del texto (sin omitir ni inventar).
-8. "nombreCompleto", "profesionTitulo", "email", "telefono", "ubicacion", "resumen": Extrae los valores reales exactos; nunca inventes ejemplos.
+6. "enlaces": URLs únicas de LinkedIn, GitHub y portafolio/web presentes en el texto o en 'ENLACES DETECTADOS'.
+7. "habilidades": SOLO habilidades concretas y atómicas (herramientas, tecnologías, software, competencias reales), DEDUPLICADAS y SIN incluir encabezados de categoría (como "Lenguajes de programación", "Base de datos", "Sistemas operativos"), SIN copiar oraciones largas de funciones de la experiencia, y SIN repetir idiomas ni variantes duplicadas.
+8. "nombreCompleto", "profesionTitulo", "email", "telefono", "ubicacion", "resumen": Extrae los valores reales exactos sin duplicar líneas ni inventar ejemplos.
 
 SCHEMA JSON EXACTO:
 {{

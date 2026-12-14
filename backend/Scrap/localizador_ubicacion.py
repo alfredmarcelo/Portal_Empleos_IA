@@ -677,9 +677,25 @@ class LocalizadorUbicacionIA:
         empresa = (vacante.get("empresa") or vacante.get("Nombre_Empresa") or "Confidencial").strip()
         puesto = (vacante.get("puesto") or vacante.get("Puesto") or "Puesto de empleo").strip()
         ubicacion_gen = (vacante.get("ubicacion") or vacante.get("Ubicacion") or vacante.get("ciudad") or "República Dominicana").strip()
+        modalidad_txt = str(vacante.get("modalidad") or "").strip().lower()
+        pais_txt = str(vacante.get("pais") or "").strip().lower()
 
         # Clave para memoización por empresa y zona
         cache_key = f"{empresa.lower()}|{ubicacion_gen.lower()}"
+
+        # Vacantes remotas internacionales no tienen sucursal física en RD para geocodificar en Google Maps
+        es_remota_intl = (
+            ("remoto" in modalidad_txt or "remoto" in ubicacion_gen.lower() or "remote" in ubicacion_gen.lower())
+            and pais_txt not in ("república dominicana", "republica dominicana", "rd", "do", "")
+        ) or any(
+            k in ubicacion_gen.lower()
+            for k in ("worldwide", "latam", "anywhere", "ee. uu", "usa", "americas", "global", "remoto")
+        ) and not any(
+            rd_city in ubicacion_gen.lower()
+            for rd_city in ("santo domingo", "santiago", "punta cana", "bávaro", "la romana", "puerto plata", "san cristóbal")
+        )
+        if es_remota_intl:
+            return self._asignar_sin_ubicacion(vacante, cache_key)
         if cache_key in self.empresa_cache:
             cached = self.empresa_cache[cache_key]
             vacante["latitud"] = cached["latitud"]
@@ -922,7 +938,15 @@ ARCHIVOS_POR_DEFECTO = [
     "backend/Scrap/vacantes_chiripas.json",
     "backend/Scrap/vacantes_tuempleord.json",
     "backend/Scrap/vacantes_empleateya.json",
-    "backend/Scrap/vacantes_trabajosdiarios.json"
+    "backend/Scrap/vacantes_trabajosdiarios.json",
+    "backend/Scrap/vacantes_buscojobs.json",
+    "backend/Scrap/vacantes_vacantesrd.json",
+    "backend/Scrap/vacantes_corotos.json",
+    "backend/Scrap/vacantes_remotejobslat.json",
+    "backend/Scrap/vacantes_remotejobify.json",
+    "backend/Scrap/vacantes_weremoto.json",
+    "backend/Scrap/vacantes_remotos_web.json",
+    "backend/Scrap/vacantes_remotos_api.json",
 ]
 
 
