@@ -15,6 +15,7 @@ Flujo:
 
 import os
 import re
+import shutil
 import sys
 import html
 import json
@@ -72,8 +73,14 @@ def obtener_paths_plataforma_usuario(
     """Devuelve `(storage_state_path, creds_path)` aislados por usuario."""
     uid = (usuario_id or "default_user").strip()
     if not uid or uid == "default_user":
+        os.makedirs(PLATAFORMAS_USUARIOS_DIR, exist_ok=True)
+        state_def = (
+            STORAGE_STATE_PATH
+            if plataforma == "trabajosdiarios"
+            else os.path.join(PLATAFORMAS_USUARIOS_DIR, f"{plataforma}_default_user_state.json")
+        )
         return (
-            STORAGE_STATE_PATH,
+            state_def,
             os.path.join(PLATAFORMAS_USUARIOS_DIR, f"{plataforma}_default_user_creds.json"),
         )
     uid_slug = _slug_seguro(uid)
@@ -519,8 +526,9 @@ async def inspeccionar_dom_pagina(page) -> Dict[str, Any]:
 def _extraer_enlace_validacion_td(
     cuerpo: str,
     claves_requeridas: Optional[tuple] = None,
+    dominios_permitidos: Optional[tuple] = None,
 ) -> Optional[str]:
-    """Extrae el enlace de verificación o creación/recuperación de contraseña de TrabajosDiarios."""
+    """Extrae el enlace de verificación o creación/recuperación de contraseña del portal permitido."""
     texto = html.unescape(cuerpo or "")
     hrefs = re.findall(r"""href=["'](https?://[^"']+)["']""", texto, flags=re.IGNORECASE)
     sueltas = re.findall(r"https?://[^\s\"'<>()]+", texto)
@@ -535,13 +543,23 @@ def _extraer_enlace_validacion_td(
         "recuperar", "restablecer", "reset", "contrasena", "password",
         "confirm", "verif", "valid", "activ", "token",
     )
+    dominios = tuple(d.lower().strip() for d in (dominios_permitidos or ("trabajosdiarios.com",)) if str(d).strip())
 
     for u in urls:
         u_clean = u.rstrip(".,;:!?")
         low = u_clean.lower()
-        if "trabajosdiarios.com" not in low or any(ext in low for ext in ignorar):
+        if not any(dom in low for dom in dominios) or any(ext in low for ext in ignorar):
             continue
-        if low.rstrip("/") in (f"{TRABAJOSDIARIOS_BASE}", f"{TRABAJOSDIARIOS_BASE}/candidatos"):
+        if low.rstrip("/") in (
+            f"{TRABAJOSDIARIOS_BASE}",
+            f"{TRABAJOSDIARIOS_BASE}/candidatos",
+            "https://chiripas.com",
+            "https://chiripas.com/empleos",
+            "https://chiripas.com/inicio-candidatos",
+            "https://chiripas.com/registro-candidatos",
+            "https://do.computrabajo.com",
+            "https://candidato.do.computrabajo.com",
+        ):
             continue
         if any(k in low for k in claves_alta):
             prioritarias.append(u_clean)
@@ -646,10 +664,18 @@ def buscar_enlace_validacion_gmail_oauth(
                     print(f"ℹ Mensaje {mid} omitido por política de seguridad: {err_pol}")
                     continue
 
-                enlace = _extraer_enlace_validacion_gmail_msg(completo, claves_requeridas=claves_requeridas)
+                enlace = _extraer_enlace_validacion_gmail_msg(
+                    completo,
+                    claves_requeridas=claves_requeridas,
+                    dominios_permitidos=remitentes_permitidos,
+                )
                 if not enlace:
                     html_raw = _extraer_html_gmail_raw(gmail, mid)
-                    enlace = _extraer_enlace_validacion_td(html_raw, claves_requeridas=claves_requeridas)
+                    enlace = _extraer_enlace_validacion_td(
+                        html_raw,
+                        claves_requeridas=claves_requeridas,
+                        dominios_permitidos=remitentes_permitidos,
+                    )
                 if enlace:
                     return enlace
                 vistos.add(mid)
@@ -663,20 +689,61 @@ def buscar_enlace_validacion_gmail_oauth(
 def _extraer_enlace_validacion_gmail_msg(
     msg: Dict[str, Any],
     claves_requeridas: Optional[tuple] = None,
+    dominios_permitidos: Optional[tuple] = None,
 ) -> Optional[str]:
     cuerpo = msg.get("cuerpo") or ""
-    return _extraer_enlace_validacion_td(cuerpo, claves_requeridas=claves_requeridas)
+    return _extraer_enlace_validacion_td(
+        cuerpo,
+        claves_requeridas=claves_requeridas,
+        dominios_permitidos=dominios_permitidos,
+    )
 
 
-def obtener_ids_previos_td_oauth(email_esperado: str) -> set:
-    """Captura IDs actuales de correos de TrabajosDiarios (incluyendo Spam) para distinguir el recién enviado."""
+def obtener_ids_previos_td_oauth(
+    email_esperado: str,
+    remitentes_permitidos: Optional[tuple] = None,
+    query_gmail: str = "in:anywhere trabajosdiarios",
+) -> set:
+    """Captura IDs actuales de correos del portal permitido (incluyendo Spam) para distinguir el recién enviado."""
     try:
-        _, gmail = _crear_cliente_gmail_oauth(email_esperado)
+        _, gmail = _crear_cliente_gmail_oauth(
+            email_esperado,
+            remitentes_permitidos=remitentes_permitidos,
+        )
         if not gmail:
             return set()
-        return {m["id"] for m in gmail.listar_correos(query="in:anywhere trabajosdiarios", limite=8) if m.get("id")}
+        return {m["id"] for m in gmail.listar_correos(query=query_gmail, limite=8) if m.get("id")}
     except Exception:
         return set()
+
+
+async def lanzar_chromium_seguro(pw_ctx, headless: bool = True, **extra_kwargs):
+    """Lanza Chromium de Playwright o recurre a Chrome/Chromium del sistema si falta `ms-playwright`."""
+    try:
+        return await pw_ctx.chromium.launch(headless=headless, **extra_kwargs)
+    except Exception as first_exc:
+        candidatos: List[Dict[str, Any]] = [
+            {"channel": "chrome"},
+            {"channel": "chromium"},
+        ]
+        vistos = set()
+        for bin_name in ("google-chrome", "chromium", "chromium-browser"):
+            resolved = shutil.which(bin_name)
+            if resolved and resolved not in vistos:
+                vistos.add(resolved)
+                candidatos.append({"executable_path": resolved})
+        for path in ("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"):
+            if os.path.exists(path) and path not in vistos:
+                vistos.add(path)
+                candidatos.append({"executable_path": path})
+
+        last_exc = first_exc
+        for opts in candidatos:
+            try:
+                return await pw_ctx.chromium.launch(headless=headless, **extra_kwargs, **opts)
+            except Exception as exc:
+                last_exc = exc
+        raise last_exc
 
 
 async def _capturar(page, nombre_archivo: str, reporte: Dict[str, Any]) -> str:
@@ -1397,6 +1464,42 @@ async def registrar_o_autenticar_usuario(
             usuario_doc=usuario_doc,
             solo_validar_formulario=solo_validar_formulario,
         )
+    if plat_norm == "chiripas" or "chiripas.com" in str(base_url or "").lower():
+        from chiripas_automation import asegurar_cuenta_y_sesion_chiripas
+
+        return await asegurar_cuenta_y_sesion_chiripas(
+            email=email,
+            password=password,
+            headless=headless,
+            storage_state_path=storage_state_path,
+            usuario_id=usuario_id,
+            usuario_doc=usuario_doc,
+            solo_validar_formulario=solo_validar_formulario,
+        )
+    if plat_norm == "computrabajo" or "computrabajo.com" in str(base_url or "").lower():
+        from computrabajo_automation import asegurar_cuenta_y_sesion_computrabajo
+
+        return await asegurar_cuenta_y_sesion_computrabajo(
+            email=email,
+            password=password,
+            headless=headless,
+            storage_state_path=storage_state_path,
+            usuario_id=usuario_id,
+            usuario_doc=usuario_doc,
+            solo_validar_formulario=solo_validar_formulario,
+        )
+    if plat_norm == "aldaba" or "aldaba.com" in str(base_url or "").lower():
+        from aldaba_automation import asegurar_cuenta_y_sesion_aldaba
+
+        return await asegurar_cuenta_y_sesion_aldaba(
+            email=email,
+            password=password,
+            headless=headless,
+            storage_state_path=storage_state_path,
+            usuario_id=usuario_id,
+            usuario_doc=usuario_doc,
+            solo_validar_formulario=solo_validar_formulario,
+        )
 
     from playwright.async_api import async_playwright
 
@@ -1481,7 +1584,7 @@ async def registrar_o_autenticar_usuario(
     )
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=headless)
+        browser = await lanzar_chromium_seguro(p, headless=headless)
         ctx_kwargs: Dict[str, Any] = {"locale": "es-DO", "viewport": {"width": 1280, "height": 900}}
         if os.path.isfile(state_path_final):
             ctx_kwargs["storage_state"] = state_path_final
@@ -1865,7 +1968,7 @@ async def registrar_o_autenticar_usuario(
 def main():
     parser = argparse.ArgumentParser(description="Registro/autenticación Playwright en TrabajosDiarios.com")
     parser.add_argument("--usuario-id", type=str, default="default_user")
-    parser.add_argument("--plataforma", type=str, default="trabajosdiarios", choices=["trabajosdiarios", "empleateya"])
+    parser.add_argument("--plataforma", type=str, default="trabajosdiarios", choices=["trabajosdiarios", "empleateya", "chiripas", "computrabajo", "aldaba"])
     parser.add_argument("--solo-validar", action="store_true", help="Rellena y valida el formulario sin enviar registro")
     parser.add_argument("--email", type=str, default=None)
     parser.add_argument("--password", type=str, default=None)

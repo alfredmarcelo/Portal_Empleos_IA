@@ -1,5 +1,5 @@
 import { FaMapMarkerAlt, FaMoneyBill, FaMapMarkedAlt, FaSubway } from "react-icons/fa";
-import { FiLoader } from "react-icons/fi";
+import { FiLoader, FiLock } from "react-icons/fi";
 import { IoIosBusiness } from "react-icons/io";
 import { IoTimeSharp } from "react-icons/io5";
 import { SiRobotframework } from "react-icons/si";
@@ -23,6 +23,8 @@ export default function MapVacanteItem({
   selected = false,
   aplicada = false,
   automatizando = false,
+  noExiste = false,
+  motivoBloqueo = "",
   onSelect,
 }) {
   const payload = item?.payload || item || {};
@@ -39,8 +41,10 @@ export default function MapVacanteItem({
   const ubicacion = payload.Ubicacion || payload.ubicacion || item?.ubicacion || "Santo Domingo";
   const fecha = payload.fecha_publicacion || payload.fecha || payload.Fecha || item?.fecha || "Reciente";
 
-  const estaAutomatizando = Boolean(!aplicada && automatizando);
-  const tieneAutomatizacion = esAutomatizacionDisponible(item, usuario);
+  const esNoExiste = Boolean(!aplicada && noExiste);
+  const estaAutomatizando = Boolean(!aplicada && !esNoExiste && automatizando);
+  const tieneAutomatizacion = !esNoExiste && esAutomatizacionDisponible(item, usuario);
+  const tooltipBloqueo = motivoBloqueo || "Vacante bloqueada: ya no existe o cerró en el portal";
   const tooltipAuto = estaAutomatizando
     ? "Automatizando postulación..."
     : tieneAutomatizacion
@@ -78,7 +82,7 @@ export default function MapVacanteItem({
 
   return (
     <div
-      className={`Map-Item ${selected ? "selected" : ""} ${aplicada ? "applied" : ""} ${estaAutomatizando ? "automating" : ""}`.trim()}
+      className={`Map-Item ${selected ? "selected" : ""} ${aplicada ? "applied" : ""} ${estaAutomatizando ? "automating" : ""} ${esNoExiste ? "is-expired" : ""}`.trim()}
       onClick={onSelect}
     >
       <div className="Map-Item-Header">
@@ -86,6 +90,12 @@ export default function MapVacanteItem({
           {puesto}
         </h3>
         <div className="Map-Item-Header-Badges">
+          {esNoExiste && (
+            <span className="Map-Item-Expired-Tag" title={tooltipBloqueo}>
+              <FiLock size={10} />
+              <span>Ya no existe</span>
+            </span>
+          )}
           <span className="Map-Item-Modalidad">{modalidad}</span>
         </div>
       </div>
@@ -125,6 +135,14 @@ export default function MapVacanteItem({
         >
           <IoMdCheckmark size={18} />
           <span className="Map-Item-Tooltip">Vacante aplicada</span>
+        </div>
+      ) : esNoExiste ? (
+        <div
+          className="Map-Item-Button is-expired"
+          aria-label={tooltipBloqueo}
+        >
+          <FiLock size={14} />
+          <span className="Map-Item-Tooltip">{tooltipBloqueo}</span>
         </div>
       ) : (
         <div className="Map-Item-Buttons">

@@ -1268,7 +1268,7 @@ export default function Curriculum_screen() {
         if (!file) return;
 
         setIsUploading(true);
-        setUploadStatus("Extrayendo texto...");
+        setUploadStatus("Procesando....");
 
         const formData = new FormData();
         formData.append("file", file);

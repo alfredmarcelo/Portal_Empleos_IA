@@ -4,8 +4,9 @@ import sys
 import uuid
 import time
 import json
+import signal
 import asyncio
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
@@ -23,7 +24,11 @@ from postulaciones_db import (  # noqa: E402
     resolver_vacante_key,
     db_consultar_estado_vacante_usuario,
     db_registrar_fallo_o_imposible_vacante,
+    db_registrar_vacante_no_existe,
+    db_registrar_job_chat_cuota,
+    db_actualizar_estado_job_chat_cuota,
 )
+from verificador_vacantes import verificar_existencia_vacante_en_portal  # noqa: E402
 
 router = APIRouter(prefix="/api/aplicar_automatico", tags=["Postulación Automática"])
 
@@ -33,10 +38,90 @@ if not os.path.exists(PYTHON_BIN):
     PYTHON_BIN = sys.executable
 
 _JOBS: Dict[str, Dict[str, Any]] = {}
+_JOB_PROCS: Dict[str, asyncio.subprocess.Process] = {}
+_JOB_TASKS: Dict[str, asyncio.Task] = {}
 _JOBS_LOCK = asyncio.Lock()
-MAX_JOBS_ACTIVOS_POR_USUARIO = 2
+_SEMAFOROS_PORTAL: Dict[str, asyncio.Semaphore] = {}
+MAX_JOBS_ACTIVOS_POR_USUARIO = 5
 JOB_TTL_DONE_SECONDS = 3600
 JOB_MAX_RUN_SECONDS = 240
+
+
+def _terminar_proceso_job(job_id: str) -> None:
+    """Detiene inmediatamente el subproceso y su grupo de procesos (incluyendo Chromium headless)."""
+    proc = _JOB_PROCS.get(job_id)
+    if not proc or proc.returncode is not None:
+        return
+    try:
+        if os.name == "posix":
+            try:
+                pgid = os.getpgid(proc.pid)
+                os.killpg(pgid, signal.SIGTERM)
+                return
+            except ProcessLookupError:
+                return
+            except Exception:
+                pass
+        proc.terminate()
+    except ProcessLookupError:
+        pass
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def _marcar_job_cancelado(job: Dict[str, Any]) -> None:
+    """Marca un trabajo como interrumpido por el usuario y detiene su tarea/subproceso."""
+    jid = str(job.get("job_id") or "")
+    job["cancelado"] = True
+    job["status"] = "done"
+    job["ok"] = False
+    job["etapa"] = "Automatización interrumpida por el usuario."
+    job["error"] = "Automatización interrumpida por el usuario."
+    _terminar_proceso_job(jid)
+    task = _JOB_TASKS.get(jid)
+    if task and not task.done():
+        try:
+            task.cancel()
+        except Exception:
+            pass
+    if job.get("es_chat_ia"):
+        try:
+            db_actualizar_estado_job_chat_cuota(jid, ok=False, error=job["error"])
+        except Exception:
+            pass
+
+
+def _obtener_semaforo_portal(usuario_id: str, plataforma: str) -> asyncio.Semaphore:
+    """Serializa automatizaciones del mismo portal/usuario para evitar bloqueos de perfil mientras distintos portales corren en paralelo."""
+    plat = (plataforma or "trabajosdiarios").strip().lower()
+    uid = (usuario_id or "default_user").strip()
+    clave = f"{uid}:{plat}"
+    if clave not in _SEMAFOROS_PORTAL:
+        capacidad = 3 if plat == "tuempleord" else 1
+        _SEMAFOROS_PORTAL[clave] = asyncio.Semaphore(capacidad)
+    return _SEMAFOROS_PORTAL[clave]
+
+
+def obtener_vacante_keys_activas_usuario(usuario_id: str) -> Set[str]:
+    """Retorna las `vacante_key` actualmente en cola o ejecución para el usuario."""
+    uid = (usuario_id or "").strip()
+    if not uid:
+        return set()
+    _limpiar_jobs_vencidos()
+    return {
+        str(j.get("vacante_key") or "")
+        for j in _JOBS.values()
+        if j.get("usuario_id") == uid and j.get("status") in ("queued", "running") and j.get("vacante_key")
+    }
+
+
+def obtener_jobs_memoria_aplicacion() -> Dict[str, Dict[str, Any]]:
+    """Devuelve el diccionario vivo de jobs en memoria (incluyendo estado actualizado por vencimiento)."""
+    _limpiar_jobs_vencidos()
+    return _JOBS
 
 
 def _limpiar_jobs_vencidos(ahora: Optional[float] = None) -> None:
@@ -51,8 +136,13 @@ def _limpiar_jobs_vencidos(ahora: Optional[float] = None) -> None:
             j["status"] = "done"
             j["ok"] = False
             j["error"] = "Tiempo máximo de ejecución agotado para la automatización."
+            _terminar_proceso_job(jid)
+            if j.get("es_chat_ia"):
+                db_actualizar_estado_job_chat_cuota(jid, ok=False, error=j["error"])
     for jid in borrar:
         _JOBS.pop(jid, None)
+        _JOB_PROCS.pop(jid, None)
+        _JOB_TASKS.pop(jid, None)
 
 
 def _buscar_job_activo_vacante(usuario_id: str, vacante_key: str) -> Optional[Dict[str, Any]]:
@@ -84,6 +174,40 @@ class AplicarAutomaticoRequest(BaseModel):
     headless: bool = True
 
 
+class CancelarVacanteRequest(BaseModel):
+    usuario_id: Optional[str] = "default_user"
+    vacante_key: Optional[str] = ""
+    id_oferta: Optional[str] = None
+    url_oferta: Optional[str] = None
+    url_postular: Optional[str] = None
+    puesto: Optional[str] = None
+    empresa: Optional[str] = None
+
+
+class AbrirAccesoManualRequest(BaseModel):
+    usuario_id: Optional[str] = None
+    correo_vacantes: Optional[str] = None
+    url_objetivo: Optional[str] = None
+
+
+class AplicarLoteItem(BaseModel):
+    id_oferta: Optional[str] = None
+    url_oferta: Optional[str] = None
+    url_postular: Optional[str] = None
+    puesto: Optional[str] = None
+    empresa: Optional[str] = None
+    correo_vacantes: Optional[str] = None
+    cv_id: Optional[str] = None
+    enviar: Optional[bool] = None
+
+
+class AplicarLoteRequest(BaseModel):
+    usuario_id: str
+    vacantes: List[AplicarLoteItem]
+    enviar: bool = True
+    headless: bool = True
+
+
 def _extraer_resultado_json(stdout_text: str) -> Optional[Dict[str, Any]]:
     marcador = "=== RESULTADO APLICACIÓN VACANTES ==="
     if marcador in stdout_text:
@@ -103,108 +227,196 @@ def _extraer_resultado_json(stdout_text: str) -> Optional[Dict[str, Any]]:
 
 async def _ejecutar_job_aplicacion(job_id: str, cmd: list):
     job = _JOBS[job_id]
-    job["status"] = "running"
-    correo_info = job.get("correo_vacantes") or ""
-    if correo_info:
-        job["etapa"] = f"Verificando cuenta y preparando postulación con {correo_info}..."
-    else:
-        job["etapa"] = "Iniciando Playwright con sesión guardada y cargando vacante..."
+    sem = _obtener_semaforo_portal(job.get("usuario_id") or "default_user", job.get("plataforma") or "trabajosdiarios")
+    if sem.locked() and not job.get("cancelado"):
+        job["etapa"] = f"En cola para {job.get('nombre_portal') or 'el portal'}..."
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            cwd=ROOT_DIR,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout_b, stderr_b = await proc.communicate()
-        stdout_s = stdout_b.decode("utf-8", errors="ignore")
-        stderr_s = stderr_b.decode("utf-8", errors="ignore")
-        parsed = _extraer_resultado_json(stdout_s)
+        async with sem:
+            if job.get("cancelado"):
+                job["status"] = "done"
+                job["ok"] = False
+                return
+            job["status"] = "running"
+            correo_info = job.get("correo_vacantes") or ""
+            if correo_info:
+                job["etapa"] = f"Verificando cuenta y preparando postulación con {correo_info}..."
+            else:
+                job["etapa"] = "Iniciando Playwright con sesión guardada y cargando vacante..."
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=ROOT_DIR,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=(os.name == "posix"),
+            )
+            _JOB_PROCS[job_id] = proc
+            if job.get("cancelado"):
+                _terminar_proceso_job(job_id)
+            stdout_b, stderr_b = await proc.communicate()
+            stdout_s = stdout_b.decode("utf-8", errors="ignore")
+            stderr_s = stderr_b.decode("utf-8", errors="ignore")
 
-        if proc.returncode != 0 or not parsed:
+            if job.get("cancelado"):
+                job["status"] = "done"
+                job["ok"] = False
+                job["etapa"] = "Automatización interrumpida por el usuario."
+                job["error"] = "Automatización interrumpida por el usuario."
+                return
+
+            parsed = _extraer_resultado_json(stdout_s)
+
+            if proc.returncode != 0 or not parsed:
+                job["status"] = "done"
+                job["ok"] = False
+                job["error"] = stderr_s.strip() or stdout_s.strip() or f"Código de salida {proc.returncode}"
+                job["resultado"] = parsed
+                uid_job = (job.get("usuario_id") or "").strip()
+                if uid_job and uid_job != "default_user":
+                    try:
+                        est_bd = db_registrar_fallo_o_imposible_vacante(
+                            usuario_id=uid_job,
+                            id_oferta=job.get("id_oferta"),
+                            url_oferta=job.get("url_objetivo") or "",
+                            puesto=job.get("puesto") or "",
+                            empresa=job.get("empresa") or "",
+                            nombre_portal=job.get("nombre_portal") or "",
+                            imposible=False,
+                            error=job["error"],
+                            correo_usado=job.get("correo_vacantes") or "",
+                        )
+                        job["estado_vacante_bd"] = est_bd
+                        if est_bd and est_bd.get("mensaje"):
+                            job["error"] = est_bd["mensaje"]
+                    except Exception:
+                        pass
+                return
+
+            capturas_web = []
+            for ruta in parsed.get("capturas") or []:
+                nombre = os.path.basename(ruta)
+                if nombre:
+                    capturas_web.append({
+                        "nombre": nombre,
+                        "url": f"/api/aplicar_automatico/captura/{nombre}",
+                    })
+
+            parsed["capturas_web"] = capturas_web
             job["status"] = "done"
-            job["ok"] = False
-            job["error"] = stderr_s.strip() or stdout_s.strip() or f"Código de salida {proc.returncode}"
-            job["resultado"] = parsed
-            uid_job = (job.get("usuario_id") or "").strip()
-            if uid_job and uid_job != "default_user":
-                try:
-                    est_bd = db_registrar_fallo_o_imposible_vacante(
-                        usuario_id=uid_job,
-                        id_oferta=job.get("id_oferta"),
-                        url_oferta=job.get("url_objetivo") or "",
-                        puesto=job.get("puesto") or "",
-                        empresa=job.get("empresa") or "",
-                        imposible=False,
-                        error=job["error"],
-                        correo_usado=job.get("correo_vacantes") or "",
-                    )
-                    job["estado_vacante_bd"] = est_bd
-                    if est_bd and est_bd.get("mensaje"):
-                        job["error"] = est_bd["mensaje"]
-                except Exception:
-                    pass
-            return
-
-        capturas_web = []
-        for ruta in parsed.get("capturas") or []:
-            nombre = os.path.basename(ruta)
-            if nombre:
-                capturas_web.append({
-                    "nombre": nombre,
-                    "url": f"/api/aplicar_automatico/captura/{nombre}",
-                })
-
-        parsed["capturas_web"] = capturas_web
-        job["status"] = "done"
-        job["ok"] = parsed.get("estado") in ("completado",)
-        job["estado_cuenta_plataforma"] = parsed.get("estado_cuenta_plataforma") or {}
-        job["estado_vacante_bd"] = parsed.get("estado_vacante_bd")
-        if parsed.get("cv_usado"):
-            job["cv_usado"] = parsed.get("cv_usado")
-        if parsed.get("estado") == "perfil_plataforma_pendiente":
-            job["perfil_plataforma_pendiente"] = True
-            job["faltantes"] = parsed.get("faltantes") or ["genero", "fecha_nacimiento"]
-        elif parsed.get("estado") == "no_cumple_requisitos" or parsed.get("no_cumple_requisitos"):
-            job["no_cumple_requisitos"] = True
-            job["requisitos_faltantes"] = parsed.get("requisitos_faltantes") or []
-        if not job["ok"]:
-            job["error"] = parsed.get("detalle") or f"Estado: {parsed.get('estado')}"
-            uid_job = (job.get("usuario_id") or "").strip()
-            if (
-                uid_job
-                and uid_job != "default_user"
-                and not job["estado_vacante_bd"]
-                and parsed.get("estado") not in (
-                    "perfil_plataforma_pendiente",
-                    "no_cumple_requisitos",
-                    "cuenta_existente_requiere_clave",
-                )
-                and not parsed.get("no_cumple_requisitos")
+            job["ok"] = parsed.get("estado") in ("completado",)
+            job["estado_cuenta_plataforma"] = parsed.get("estado_cuenta_plataforma") or {}
+            job["estado_vacante_bd"] = parsed.get("estado_vacante_bd")
+            res_post_parsed = parsed.get("resultado_postulacion") or {}
+            es_no_existe_res = bool(
+                parsed.get("no_existe")
+                or parsed.get("estado") == "vacante_no_existe"
+                or res_post_parsed.get("no_existe")
+                or (job.get("estado_vacante_bd") or {}).get("no_existe")
+            )
+            if es_no_existe_res:
+                job["no_existe"] = True
+            if parsed.get("cv_usado"):
+                job["cv_usado"] = parsed.get("cv_usado")
+            if parsed.get("estado") == "perfil_plataforma_pendiente":
+                job["perfil_plataforma_pendiente"] = True
+                job["faltantes"] = parsed.get("faltantes") or ["genero", "fecha_nacimiento"]
+            elif parsed.get("estado") == "no_cumple_requisitos" or parsed.get("no_cumple_requisitos"):
+                job["no_cumple_requisitos"] = True
+                job["requisitos_faltantes"] = parsed.get("requisitos_faltantes") or []
+            elif parsed.get("estado") in ("captcha_registro_requerido", "perfil_en_uso") or (
+                job.get("plataforma") in ("aldaba", "tuempleord") and parsed.get("estado") == "pendiente_validacion_correo"
             ):
-                try:
-                    es_imposible = parsed.get("estado") in ("imposible_postular", "bloqueado_antibot", "no_disponible")
-                    est_bd = db_registrar_fallo_o_imposible_vacante(
-                        usuario_id=uid_job,
-                        id_oferta=job.get("id_oferta"),
-                        url_oferta=job.get("url_objetivo") or "",
-                        puesto=job.get("puesto") or "",
-                        empresa=job.get("empresa") or "",
-                        nombre_portal=job.get("nombre_portal") or "",
-                        imposible=es_imposible,
-                        error=job["error"],
-                        correo_usado=job.get("correo_vacantes") or "",
+                job["requiere_acceso_manual"] = True
+                job["codigo_estado"] = parsed.get("estado")
+            if not job["ok"]:
+                job["error"] = parsed.get("detalle") or f"Estado: {parsed.get('estado')}"
+                uid_job = (job.get("usuario_id") or "").strip()
+                if es_no_existe_res and not job.get("estado_vacante_bd"):
+                    try:
+                        est_inex = db_registrar_vacante_no_existe(
+                            id_oferta=job.get("id_oferta"),
+                            url_oferta=job.get("url_objetivo") or "",
+                            puesto=job.get("puesto") or "",
+                            empresa=job.get("empresa") or "",
+                            nombre_portal=job.get("nombre_portal") or "",
+                            motivo=job["error"],
+                            origen="automatizacion",
+                        )
+                        job["estado_vacante_bd"] = est_inex
+                        if est_inex and est_inex.get("mensaje"):
+                            job["error"] = est_inex["mensaje"]
+                    except Exception:
+                        pass
+                elif (
+                    uid_job
+                    and uid_job != "default_user"
+                    and not job["estado_vacante_bd"]
+                    and parsed.get("estado") not in (
+                        "perfil_plataforma_pendiente",
+                        "no_cumple_requisitos",
+                        "cuenta_existente_requiere_clave",
+                        "captcha_registro_requerido",
+                        "perfil_en_uso",
+                        "acceso_403_headless",
+                        "pendiente_validacion_correo",
+                        "cuenta_en_pausa",
                     )
-                    job["estado_vacante_bd"] = est_bd
-                    if est_bd and est_bd.get("mensaje"):
-                        job["error"] = est_bd["mensaje"]
-                except Exception:
-                    pass
-        job["resultado"] = parsed
-    except Exception as e:
+                    and not parsed.get("no_cumple_requisitos")
+                ):
+                    try:
+                        es_imposible = parsed.get("estado") in ("imposible_postular", "bloqueado_antibot", "no_disponible")
+                        est_bd = db_registrar_fallo_o_imposible_vacante(
+                            usuario_id=uid_job,
+                            id_oferta=job.get("id_oferta"),
+                            url_oferta=job.get("url_objetivo") or "",
+                            puesto=job.get("puesto") or "",
+                            empresa=job.get("empresa") or "",
+                            nombre_portal=job.get("nombre_portal") or "",
+                            imposible=es_imposible,
+                            error=job["error"],
+                            correo_usado=job.get("correo_vacantes") or "",
+                            no_existe=es_no_existe_res,
+                        )
+                        job["estado_vacante_bd"] = est_bd
+                        if est_bd and est_bd.get("mensaje"):
+                            job["error"] = est_bd["mensaje"]
+                    except Exception:
+                        pass
+            job["resultado"] = parsed
+    except asyncio.CancelledError:
+        _terminar_proceso_job(job_id)
+        job["cancelado"] = True
         job["status"] = "done"
         job["ok"] = False
-        job["error"] = str(e)
+        job["etapa"] = "Automatización interrumpida por el usuario."
+        job["error"] = "Automatización interrumpida por el usuario."
+    except Exception as e:
+        if not job.get("cancelado"):
+            job["status"] = "done"
+            job["ok"] = False
+            job["error"] = str(e)
+    finally:
+        _JOB_PROCS.pop(job_id, None)
+        _JOB_TASKS.pop(job_id, None)
+        if job.get("es_chat_ia") and job.get("status") == "done":
+            db_actualizar_estado_job_chat_cuota(
+                job_id,
+                ok=bool(job.get("ok")),
+                error=str(job.get("error") or ""),
+            )
+
+
+def _match_directo_tuempleord(req: AplicarAutomaticoRequest) -> Optional[Dict[str, Any]]:
+    url_cand = str(req.url_oferta or req.url_postular or "").strip()
+    if detectar_plataforma_url(req.url_oferta or "", req.url_postular or "") == "tuempleord" and "tuempleord.do/empleo/" in url_cand.lower():
+        return {
+            "id_oferta": req.id_oferta or "",
+            "puesto": req.puesto or "",
+            "empresa": req.empresa or "",
+            "url_oferta": req.url_oferta or url_cand,
+            "url_postular": req.url_postular or req.url_oferta or url_cand,
+            "portal": "Tu Empleo RD",
+        }
+    return None
 
 
 @router.post("/resolver")
@@ -215,33 +427,32 @@ def resolver_vacante_json_endpoint(req: AplicarAutomaticoRequest):
         url_vacante=req.url_oferta or req.url_postular,
         puesto=req.puesto,
         empresa=req.empresa,
-    )
+    ) or _match_directo_tuempleord(req)
     nombre_portal = resolver_nombre_portal_vacante(
         url_oferta=(match or {}).get("url_oferta") or req.url_oferta or "",
         url_postular=(match or {}).get("url_postular") or req.url_postular or "",
         nombre_portal=(match or {}).get("portal") or "",
     )
-    estado_usuario = None
     uid = (req.usuario_id or "").strip()
-    if uid and uid != "default_user":
-        estado_usuario = db_consultar_estado_vacante_usuario(
-            usuario_id=uid,
-            id_oferta=(match or {}).get("id_oferta") or req.id_oferta,
-            url_oferta=(match or {}).get("url_oferta") or req.url_oferta or "",
-            url_postular=(match or {}).get("url_postular") or req.url_postular or "",
-            puesto=(match or {}).get("puesto") or req.puesto or "",
-            empresa=(match or {}).get("empresa") or req.empresa or "",
-            nombre_portal=nombre_portal,
-        )
+    estado_usuario = db_consultar_estado_vacante_usuario(
+        usuario_id=uid or "default_user",
+        id_oferta=(match or {}).get("id_oferta") or req.id_oferta,
+        url_oferta=(match or {}).get("url_oferta") or req.url_oferta or "",
+        url_postular=(match or {}).get("url_postular") or req.url_postular or "",
+        puesto=(match or {}).get("puesto") or req.puesto or "",
+        empresa=(match or {}).get("empresa") or req.empresa or "",
+        nombre_portal=nombre_portal,
+    )
 
     if not match:
         return {
             "encontrada_en_json": False,
             "disponible_automatizacion": False,
             "bloqueada": bool((estado_usuario or {}).get("bloqueada")),
+            "no_existe": bool((estado_usuario or {}).get("no_existe")),
             "estado_postulacion_usuario": estado_usuario,
             "motivo": (estado_usuario or {}).get("mensaje")
-            or "Por el momento la postulación automática solo está disponible para vacantes de TrabajosDiarios o Empléate Ya.",
+            or "Por el momento la postulación automática solo está disponible para vacantes de TrabajosDiarios, Empléate Ya, Chiripas, Computrabajo, Aldaba o Tu Empleo RD.",
             "url_oferta": req.url_oferta or "",
             "url_postular": req.url_postular or "",
         }
@@ -278,6 +489,7 @@ def resolver_vacante_json_endpoint(req: AplicarAutomaticoRequest):
         "encontrada_en_json": True,
         "disponible_automatizacion": not bloqueada,
         "bloqueada": bloqueada,
+        "no_existe": bool((estado_usuario or {}).get("no_existe")),
         "automatizando_en_curso": bool(job_activo),
         "active_job_id": (job_activo or {}).get("job_id") or "",
         "vacante_key": vacante_key_res,
@@ -294,9 +506,12 @@ def resolver_vacante_json_endpoint(req: AplicarAutomaticoRequest):
     }
 
 
-@router.post("/start")
-async def iniciar_aplicacion_automatica(req: AplicarAutomaticoRequest):
-    """Inicia en segundo plano `Pruebas_aplicar_vacantes.py` para vacantes de TrabajosDiarios y Empléate Ya."""
+async def crear_y_lanzar_job_aplicacion(
+    req: AplicarAutomaticoRequest,
+    cv_nombre_info: str = "",
+    es_chat_ia: bool = False,
+) -> Dict[str, Any]:
+    """Valida prerequisitos, encola el subproceso en `_JOBS` y arranca la ejecución asíncrona."""
     usuario_id_final = (req.usuario_id or "default_user").strip() or "default_user"
     usuario_doc: Optional[Dict[str, Any]] = None
     if usuario_id_final != "default_user":
@@ -314,29 +529,28 @@ async def iniciar_aplicacion_automatica(req: AplicarAutomaticoRequest):
             detail="Debes configurar y autorizar un correo para vacantes antes de usar la aplicación automática.",
         )
 
-    if usuario_id_final != "default_user":
-        est_previo = db_consultar_estado_vacante_usuario(
-            usuario_id=usuario_id_final,
-            id_oferta=req.id_oferta,
-            url_oferta=req.url_oferta or "",
-            url_postular=req.url_postular or "",
-            puesto=req.puesto or "",
-            empresa=req.empresa or "",
+    est_previo = db_consultar_estado_vacante_usuario(
+        usuario_id=usuario_id_final,
+        id_oferta=req.id_oferta,
+        url_oferta=req.url_oferta or "",
+        url_postular=req.url_postular or "",
+        puesto=req.puesto or "",
+        empresa=req.empresa or "",
+    )
+    if est_previo.get("bloqueada"):
+        raise HTTPException(
+            status_code=409,
+            detail=est_previo.get("mensaje") or "Esta vacante se encuentra bloqueada para este usuario.",
         )
-        if est_previo.get("bloqueada"):
-            raise HTTPException(
-                status_code=409,
-                detail=est_previo.get("mensaje") or "Esta vacante se encuentra bloqueada para este usuario.",
-            )
 
     match = pav.resolver_vacante_desde_json(
         id_oferta=req.id_oferta,
         url_vacante=req.url_oferta or req.url_postular,
         puesto=req.puesto,
         empresa=req.empresa,
-    )
+    ) or _match_directo_tuempleord(req)
     if not match:
-        msg_no_disp = "Por el momento la postulación automática solo está disponible para vacantes de TrabajosDiarios o Empléate Ya."
+        msg_no_disp = "Por el momento la postulación automática solo está disponible para vacantes de TrabajosDiarios, Empléate Ya, Chiripas, Computrabajo, Aldaba o Tu Empleo RD."
         if usuario_id_final != "default_user":
             db_registrar_fallo_o_imposible_vacante(
                 usuario_id=usuario_id_final,
@@ -367,21 +581,37 @@ async def iniciar_aplicacion_automatica(req: AplicarAutomaticoRequest):
         nombre_portal=str(match.get("portal") or ""),
     )
 
-    if usuario_id_final != "default_user":
-        est_resuelto = db_consultar_estado_vacante_usuario(
-            usuario_id=usuario_id_final,
-            id_oferta=id_final,
-            url_oferta=url_final,
-            url_postular=str(match.get("url_postular") or ""),
-            puesto=str(match.get("puesto") or req.puesto or ""),
-            empresa=str(match.get("empresa") or req.empresa or ""),
-            nombre_portal=nombre_portal,
+    est_resuelto = db_consultar_estado_vacante_usuario(
+        usuario_id=usuario_id_final,
+        id_oferta=id_final,
+        url_oferta=url_final,
+        url_postular=str(match.get("url_postular") or ""),
+        puesto=str(match.get("puesto") or req.puesto or ""),
+        empresa=str(match.get("empresa") or req.empresa or ""),
+        nombre_portal=nombre_portal,
+    )
+    if est_resuelto.get("bloqueada"):
+        raise HTTPException(
+            status_code=409,
+            detail=est_resuelto.get("mensaje") or "Esta vacante se encuentra bloqueada.",
         )
-        if est_resuelto.get("bloqueada"):
-            raise HTTPException(
-                status_code=409,
-                detail=est_resuelto.get("mensaje") or "Esta vacante se encuentra bloqueada para este usuario.",
-            )
+
+    verif_viva = await verificar_existencia_vacante_en_portal(
+        id_oferta=id_final,
+        url_oferta=url_final,
+        url_postular=str(match.get("url_postular") or ""),
+        puesto=str(match.get("puesto") or req.puesto or ""),
+        empresa=str(match.get("empresa") or req.empresa or ""),
+        nombre_portal=nombre_portal,
+        usuario_id=usuario_id_final,
+        forzar=False,
+        en_lote_pasivo=False,
+    )
+    if verif_viva.get("no_existe"):
+        raise HTTPException(
+            status_code=409,
+            detail=verif_viva.get("motivo") or "Esta vacante ya no existe o cerró en su portal de origen.",
+        )
 
     if not url_final.startswith(("http://", "https://")):
         if usuario_id_final != "default_user":
@@ -407,7 +637,8 @@ async def iniciar_aplicacion_automatica(req: AplicarAutomaticoRequest):
     cv_id_limpio = str(req.cv_id or "").strip()
     if cv_id_limpio and cv_id_limpio.lower() not in ("automatico", "auto"):
         cmd.extend(["--cv-id", cv_id_limpio])
-    if req.headless:
+    tiene_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    if req.headless and not (plat_target == "computrabajo" and tiene_display):
         cmd.append("--headless")
     if id_final:
         cmd.extend(["--id-oferta", id_final])
@@ -433,15 +664,22 @@ async def iniciar_aplicacion_automatica(req: AplicarAutomaticoRequest):
         )
     )
     accion_txt = "enviando postulación real" if req.enviar else "preparando vista previa"
-    etapa_inicial = (
-        f"Reutilizando cuenta guardada en {nombre_portal} ({correo_vac_final}) y {accion_txt}..."
-        if cuenta_ya_guardada and correo_vac_final
-        else (
-            f"Verificando cuenta en {nombre_portal} para {correo_vac_final}..."
+    if plat_target == "tuempleord":
+        etapa_inicial = (
+            f"Extrayendo correo en Tu Empleo RD y preparando envío desde {correo_vac_final}..."
             if correo_vac_final
-            else "En cola..."
+            else "Extrayendo correo en Tu Empleo RD..."
         )
-    )
+    else:
+        etapa_inicial = (
+            f"Reutilizando cuenta guardada en {nombre_portal} ({correo_vac_final}) y {accion_txt}..."
+            if cuenta_ya_guardada and correo_vac_final
+            else (
+                f"Verificando cuenta en {nombre_portal} para {correo_vac_final}..."
+                if correo_vac_final
+                else "En cola..."
+            )
+        )
 
     vacante_key_actual = resolver_vacante_key(
         id_oferta=id_final,
@@ -470,7 +708,7 @@ async def iniciar_aplicacion_automatica(req: AplicarAutomaticoRequest):
             if len(activos_usr) >= MAX_JOBS_ACTIVOS_POR_USUARIO:
                 raise HTTPException(
                     status_code=429,
-                    detail="Ya tienes el máximo de automatizaciones simultáneas en progreso. Espera a que finalice una antes de iniciar otra.",
+                    detail=f"Ya tienes el máximo de {MAX_JOBS_ACTIVOS_POR_USUARIO} automatizaciones simultáneas en progreso. Espera a que finalice una antes de iniciar otra.",
                 )
 
         _JOBS[job_id] = {
@@ -482,6 +720,7 @@ async def iniciar_aplicacion_automatica(req: AplicarAutomaticoRequest):
             "usuario_id": usuario_id_final,
             "correo_vacantes": correo_vac_final,
             "cv_id": cv_id_limpio or "automatico",
+            "cv_nombre": cv_nombre_info or "",
             "plataforma": plat_target,
             "nombre_portal": nombre_portal,
             "estado_cuenta_inicial": plat_guardada,
@@ -495,9 +734,56 @@ async def iniciar_aplicacion_automatica(req: AplicarAutomaticoRequest):
             "etapa": etapa_inicial,
             "resultado": None,
             "error": None,
+            "cancelado": False,
+            "es_chat_ia": bool(es_chat_ia),
         }
-        asyncio.create_task(_ejecutar_job_aplicacion(job_id, cmd))
+        if es_chat_ia and usuario_id_final != "default_user":
+            db_registrar_job_chat_cuota(
+                usuario_id=usuario_id_final,
+                job_id=job_id,
+                vacante_key=vacante_key_actual,
+                puesto=req.puesto or match.get("puesto") or "",
+                nombre_portal=nombre_portal,
+                limite=MAX_JOBS_ACTIVOS_POR_USUARIO,
+            )
+        _JOB_TASKS[job_id] = asyncio.create_task(_ejecutar_job_aplicacion(job_id, cmd))
     return _JOBS[job_id]
+
+
+@router.post("/start")
+async def iniciar_aplicacion_automatica(req: AplicarAutomaticoRequest):
+    """Inicia en segundo plano `Pruebas_aplicar_vacantes.py` para una vacante."""
+    return await crear_y_lanzar_job_aplicacion(req)
+
+
+@router.post("/lote/start")
+async def iniciar_lote_aplicaciones_endpoint(req: AplicarLoteRequest):
+    """Inicia de forma simultánea hasta 5 postulaciones automáticas para un usuario."""
+    uid = (req.usuario_id or "").strip()
+    if not uid or uid == "default_user":
+        raise HTTPException(status_code=400, detail="Debes iniciar sesión para automatizar en lote.")
+    items = list(req.vacantes or [])[:MAX_JOBS_ACTIVOS_POR_USUARIO]
+    iniciados = []
+    errores = []
+    for item in items:
+        item_req = AplicarAutomaticoRequest(
+            id_oferta=item.id_oferta,
+            url_oferta=item.url_oferta,
+            url_postular=item.url_postular,
+            puesto=item.puesto,
+            empresa=item.empresa,
+            usuario_id=uid,
+            correo_vacantes=item.correo_vacantes,
+            cv_id=item.cv_id,
+            enviar=req.enviar if item.enviar is None else item.enviar,
+            headless=req.headless,
+        )
+        try:
+            job = await crear_y_lanzar_job_aplicacion(item_req)
+            iniciados.append(job)
+        except HTTPException as exc:
+            errores.append({"puesto": item.puesto or item.id_oferta, "error": exc.detail})
+    return {"ok": len(iniciados) > 0, "total_iniciados": len(iniciados), "jobs": iniciados, "errores": errores}
 
 
 @router.get("/activos/{usuario_id}")
@@ -536,6 +822,161 @@ def estado_aplicacion_automatica(job_id: str):
     return {
         **job,
         "elapsed_sec": round(time.time() - job["created_at"], 1),
+    }
+
+
+@router.post("/cancel/{job_id}")
+async def cancelar_aplicacion_automatica(job_id: str):
+    """Interrumpe una automatización en cola o ejecución sin marcar intento fallido en BD."""
+    async with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job:
+            return {"ok": True, "cancelado": True, "ya_finalizado": True, "job_id": job_id}
+        if job.get("status") == "done":
+            return {
+                "ok": True,
+                "cancelado": bool(job.get("cancelado")),
+                "ya_finalizado": True,
+                "job_id": job_id,
+                "vacante_key": job.get("vacante_key") or "",
+            }
+        _marcar_job_cancelado(job)
+        return {
+            "ok": True,
+            "cancelado": True,
+            "ya_finalizado": False,
+            "job_id": job_id,
+            "vacante_key": job.get("vacante_key") or "",
+        }
+
+
+@router.post("/cancel_vacante")
+async def cancelar_aplicacion_por_vacante(req: CancelarVacanteRequest):
+    """Interrumpe la automatización activa correspondiente a un usuario y vacante."""
+    uid = (req.usuario_id or "default_user").strip() or "default_user"
+    vkey_req = (req.vacante_key or "").strip()
+    if not vkey_req:
+        nombre_portal = resolver_nombre_portal_vacante(
+            url_oferta=req.url_oferta or "",
+            url_postular=req.url_postular or "",
+            nombre_portal="",
+        )
+        vkey_req = resolver_vacante_key(
+            id_oferta=req.id_oferta,
+            url_oferta=req.url_oferta or "",
+            url_postular=req.url_postular or "",
+            puesto=req.puesto or "",
+            empresa=req.empresa or "",
+            nombre_portal=nombre_portal,
+        )
+
+    cancelados: List[str] = []
+    async with _JOBS_LOCK:
+        _limpiar_jobs_vencidos()
+        for j in _JOBS.values():
+            if j.get("status") not in ("queued", "running"):
+                continue
+            if j.get("usuario_id") != uid:
+                continue
+            coincide = (
+                (vkey_req and j.get("vacante_key") == vkey_req)
+                or (req.id_oferta and str(j.get("id_oferta") or "") == str(req.id_oferta))
+                or (req.url_oferta and j.get("url_objetivo") == req.url_oferta)
+            )
+            if coincide:
+                _marcar_job_cancelado(j)
+                cancelados.append(str(j.get("job_id") or ""))
+    return {"ok": True, "cancelados": cancelados, "total_cancelados": len(cancelados)}
+
+
+@router.post("/computrabajo/abrir_acceso")
+def abrir_acceso_manual_computrabajo_endpoint(req: AbrirAccesoManualRequest):
+    """Abre una ventana de Chrome real sobre el perfil persistente de Computrabajo para que el usuario pase el reCAPTCHA."""
+    uid = (req.usuario_id or "default_user").strip() or "default_user"
+    usuario_doc: Optional[Dict[str, Any]] = None
+    if uid != "default_user":
+        usuario_doc = db_obtener_usuario_por_id(uid)
+        if not usuario_doc:
+            raise HTTPException(status_code=404, detail="Usuario autenticado no encontrado en MongoDB.")
+
+    correo_sugerido = (
+        ((usuario_doc or {}).get("correo_vacantes") or "").strip().lower()
+        or (req.correo_vacantes or "").strip().lower()
+    )
+
+    import computrabajo_automation as ct_auto
+    res = ct_auto.abrir_ventana_acceso_manual_computrabajo(
+        usuario_id=uid,
+        url=(req.url_objetivo or ct_auto.COMPUTRABAJO_LOGIN_URL),
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=500, detail=res.get("error") or "No se pudo abrir Chrome en Computrabajo.")
+    return {
+        **res,
+        "correo_sugerido": correo_sugerido,
+    }
+
+
+@router.get("/computrabajo/estado_perfil/{usuario_id}")
+def estado_perfil_computrabajo_endpoint(usuario_id: str):
+    """Consulta si la ventana manual de Chrome en Computrabajo sigue abierta o ya tiene perfil persistente."""
+    uid = (usuario_id or "default_user").strip() or "default_user"
+    import computrabajo_automation as ct_auto
+    en_uso, pid_uso = ct_auto.perfil_chrome_en_uso(uid)
+    profile_dir = ct_auto.obtener_profile_dir_computrabajo(uid)
+    tiene_cookies = os.path.exists(os.path.join(profile_dir, "Default", "Cookies"))
+    return {
+        "ok": True,
+        "usuario_id": uid,
+        "ventana_abierta": en_uso,
+        "pid": pid_uso,
+        "chrome_profile_existe": tiene_cookies,
+    }
+
+
+@router.post("/aldaba/abrir_acceso")
+def abrir_acceso_manual_aldaba_endpoint(req: AbrirAccesoManualRequest):
+    """Abre una ventana de Chrome real sobre el perfil persistente de Aldaba para PIN/CAPTCHA o envío directo."""
+    uid = (req.usuario_id or "default_user").strip() or "default_user"
+    usuario_doc: Optional[Dict[str, Any]] = None
+    if uid != "default_user":
+        usuario_doc = db_obtener_usuario_por_id(uid, incluir_credenciales_plataforma=True)
+        if not usuario_doc:
+            raise HTTPException(status_code=404, detail="Usuario autenticado no encontrado en MongoDB.")
+
+    correo_sugerido = (
+        ((usuario_doc or {}).get("correo_vacantes") or "").strip().lower()
+        or (req.correo_vacantes or "").strip().lower()
+    )
+
+    import aldaba_automation as al_auto
+    res = al_auto.abrir_ventana_acceso_manual_aldaba(
+        usuario_id=uid,
+        url=req.url_objetivo,
+        usuario_doc=usuario_doc,
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=500, detail=res.get("error") or "No se pudo abrir Chrome en Aldaba.")
+    return {
+        **res,
+        "correo_sugerido": correo_sugerido,
+    }
+
+
+@router.get("/aldaba/estado_perfil/{usuario_id}")
+def estado_perfil_aldaba_endpoint(usuario_id: str):
+    """Consulta si la ventana manual de Chrome en Aldaba sigue abierta o ya tiene perfil persistente."""
+    uid = (usuario_id or "default_user").strip() or "default_user"
+    import aldaba_automation as al_auto
+    en_uso, pid_uso = al_auto.perfil_chrome_en_uso(uid)
+    profile_dir = al_auto.obtener_profile_dir_aldaba(uid)
+    tiene_cookies = os.path.exists(os.path.join(profile_dir, "Default", "Cookies"))
+    return {
+        "ok": True,
+        "usuario_id": uid,
+        "ventana_abierta": en_uso,
+        "pid": pid_uso,
+        "chrome_profile_existe": tiene_cookies,
     }
 
 

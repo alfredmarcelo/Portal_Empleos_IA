@@ -1,3 +1,4 @@
+from datetime import datetime
 from fastapi import FastAPI
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
@@ -36,32 +37,17 @@ from Qdrant_search import buscar
 import httpx
 import json
 from IA_Chat import route as IA_Chat, Abrir_session_Chat, prompt as IA_Prompt
+from chat_busqueda import buscar_vacantes_catalogo, resolver_coordenadas
 from chat_ollama import route as chat_ollama_route
 from cv_parser import router as cv_parser_route
 from curriculums_db import router as curriculums_route, init_curriculums_db
-from aplicacion_api import router as aplicacion_route, pav
+from aplicacion_api import router as aplicacion_route
 from correo_verificacion_api import router as correo_verificacion_route
 from usuarios_db import router as usuarios_route, init_usuarios_db
-from postulaciones_db import router as postulaciones_route, init_postulaciones_db
-
-def resolver_coordenadas(payload: dict) -> tuple:
-    """
-    Retorna (latitud, longitud) solo si existen coordenadas numéricas exactas
-    en el payload de la vacante. Si no se encontraron coordenadas exactas,
-    retorna (None, None) sin utilizar coordenadas por defecto.
-    """
-    lat = payload.get('latitud')
-    lng = payload.get('longitud')
-    if lat is not None and lng is not None:
-        try:
-            n_lat = float(lat)
-            n_lng = float(lng)
-            if n_lat != 0 and n_lng != 0:
-                return n_lat, n_lng
-        except (ValueError, TypeError):
-            pass
-    # Si no se encontraron coordenadas exactas, dejar el campo vacío
-    return None, None
+from postulaciones_db import (
+    init_postulaciones_db,
+    router as postulaciones_route,
+)
 
 import time
 
@@ -110,6 +96,49 @@ try:
 except Exception as e:
     print(f"Aviso al conectar con MongoDB: {e}")
 
+_SCHEDULER_LIMPIEZA_TASK = None
+
+
+async def _bucle_limpieza_diaria_0600():
+    """Ejecuta verificación y eliminación diaria de vacantes cerradas a primera hora (06:00 AM)."""
+    from limpiar_vacantes_cerradas import (
+        calcular_proxima_ejecucion_0600,
+        ejecutar_limpieza_diaria,
+        limpieza_ejecutada_hoy,
+    )
+
+    await asyncio.sleep(12)
+    try:
+        ahora_ini = datetime.now()
+        if ahora_ini.hour >= 6 and not limpieza_ejecutada_hoy(ahora_ini):
+            print("🌅 Ejecutando verificación diaria pendiente de primera hora (catch-up)...")
+            await ejecutar_limpieza_diaria(modo="startup_catchup_0600", incluir_chiripas=True)
+    except Exception as exc:
+        print(f"Aviso en verificación inicial diaria: {exc}")
+
+    while True:
+        try:
+            ahora = datetime.now()
+            proxima = calcular_proxima_ejecucion_0600(ahora)
+            espera_seg = max(30.0, (proxima - ahora).total_seconds())
+            print(f"🕕 Próxima verificación y limpieza diaria programada: {proxima.strftime('%Y-%m-%d %H:%M:%S')}")
+            await asyncio.sleep(espera_seg)
+            if not limpieza_ejecutada_hoy(datetime.now()):
+                await ejecutar_limpieza_diaria(modo="scheduler_diario_0600", incluir_chiripas=True)
+            await asyncio.sleep(65)
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            print(f"⚠ Error en scheduler diario 06:00: {exc}")
+            await asyncio.sleep(300)
+
+
+@app.on_event("startup")
+async def _arrancar_scheduler_limpieza():
+    global _SCHEDULER_LIMPIEZA_TASK
+    if _SCHEDULER_LIMPIEZA_TASK is None or _SCHEDULER_LIMPIEZA_TASK.done():
+        _SCHEDULER_LIMPIEZA_TASK = asyncio.create_task(_bucle_limpieza_diaria_0600())
+
 @app.get('/test_delay/{delay_seconds}')
 @app.post('/test_delay/{delay_seconds}')
 @app.get('/users/test_delay/{delay_seconds}')
@@ -149,50 +178,12 @@ def obtener_datos(datos: datos):
 @app.post('/pruebas_frontend/')
 async def obtener_prompt_usuario(prompt: user_prompt):
     print(f'buscando vacante para prompt: "{prompt.prompt}"')
-    # Búsqueda directa en Qdrant (evitando n8n por el momento)
+    # Búsqueda directa en Qdrant compartida con el buscador conversacional del chat
     try:
-        qdrant_res = buscar(datos(payloads={}, texto=prompt.prompt))
-        puntos = getattr(qdrant_res, 'points', [])
-        if not puntos:
-            print("No se encontraron puntos en Qdrant")
+        vacantes_list = buscar_vacantes_catalogo(prompt.prompt, incluir_meta=False)
+        if not vacantes_list:
+            print("No se encontraron puntos activos en Qdrant")
             return {'datos': 'Vacio'}
-
-        vacantes_list = []
-        for p in puntos:
-            payload = getattr(p, 'payload', {}) or {}
-            c_lat, c_lng = resolver_coordenadas(payload)
-            payload['latitud'] = c_lat
-            payload['longitud'] = c_lng
-            payload['ubicacion_exacta'] = bool(c_lat is not None and c_lng is not None)
-            if c_lat is None or c_lng is None:
-                payload['info_ubicacion'] = "No se encontraron coordenadas del sitio"
-
-            match_json = pav.resolver_vacante_desde_json(
-                id_oferta=payload.get("id_oferta") or getattr(p, 'id', None),
-                url_vacante=payload.get("URL") or payload.get("url_oferta"),
-                puesto=payload.get("Puesto"),
-                empresa=payload.get("Nombre_Empresa"),
-            )
-            payload['disponible_automatizacion'] = bool(match_json)
-            if match_json:
-                if not payload.get("id_oferta") and match_json.get("id_oferta"):
-                    payload["id_oferta"] = str(match_json["id_oferta"])
-                if not payload.get("URL"):
-                    payload["URL"] = match_json.get("url_oferta") or ""
-                if not payload.get("url_oferta"):
-                    payload["url_oferta"] = match_json.get("url_oferta") or ""
-                if not payload.get("url_postular"):
-                    payload["url_postular"] = match_json.get("url_postular") or ""
-            plat_payload = pav.detectar_plataforma_vacante(
-                url_vacante=payload.get("url_oferta") or payload.get("URL") or payload.get("url_postular"),
-                plataforma=payload.get("portal") or (match_json or {}).get("portal"),
-            )
-            payload['requiere_cedula'] = bool(plat_payload == "empleateya")
-
-            vacantes_list.append({
-                "id": getattr(p, 'id', None),
-                "payload": payload
-            })
 
         top_puestos = [v['payload'].get('Puesto', '') for v in vacantes_list[:5] if v['payload'].get('Puesto')]
         resumen_bullets = "\n".join([f"- **{p}**" for p in top_puestos])

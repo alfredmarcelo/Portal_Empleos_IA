@@ -36,6 +36,7 @@ export default function TextInput({
       "Busco algo de Ing. de Software",
       "Necesito algo que ascienda a los 35k",
       "Me gustaria trabajar de forma hibrida",
+      "Quiero aplicar a varias vacantes",
     ];
 
     let phraseIdx = 0;

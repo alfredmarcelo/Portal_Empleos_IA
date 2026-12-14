@@ -351,6 +351,8 @@ def _verify_password(password: str, stored_hash: str) -> bool:
 PORTALES_NOMBRES = {
     "trabajosdiarios": "TrabajosDiarios",
     "empleateya": "Empléate Ya",
+    "chiripas": "Chiripas",
+    "computrabajo": "Computrabajo",
     "linkedin": "LinkedIn",
     "aldaba": "Aldaba",
     "tuempleord": "TuEmpleoRD",
@@ -929,7 +931,7 @@ def db_usuario_registrado_en_plataforma(
     if not plat:
         return False
     plat_cuentas = ((usuario_doc.get("plataformas_cuentas") or {}).get(plat) or {})
-    if email_esperado and plat == "trabajosdiarios" and isinstance(plat_cuentas, dict):
+    if email_esperado and plat in ("trabajosdiarios", "chiripas", "computrabajo", "aldaba") and isinstance(plat_cuentas, dict):
         correo_guardado = (plat_cuentas.get("correo_usado") or "").strip().lower()
         if correo_guardado and correo_guardado != email_esperado.strip().lower():
             return False

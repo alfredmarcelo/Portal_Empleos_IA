@@ -22,6 +22,11 @@ try:
 except Exception:
     cp = None
 
+try:
+    from Prueba_registrar_usuario import lanzar_chromium_seguro  # noqa: E402
+except Exception:
+    lanzar_chromium_seguro = None
+
 logger = logging.getLogger("CorreoVerificacionAPI")
 
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
@@ -616,10 +621,14 @@ async def _verificar_acceso_correo_playwright(
     _emit_stage(f"Iniciando Playwright para conectar con {proveedor}...")
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(
-            headless=headless,
-            args=["--no-sandbox", "--disable-dev-shm-usage"],
-        )
+        launch_args = ["--no-sandbox", "--disable-dev-shm-usage"]
+        if lanzar_chromium_seguro is not None:
+            browser = await lanzar_chromium_seguro(p, headless=headless, args=launch_args)
+        else:
+            try:
+                browser = await p.chromium.launch(headless=headless, args=launch_args)
+            except Exception:
+                browser = await p.chromium.launch(headless=headless, channel="chrome", args=launch_args)
         context = await browser.new_context(
             locale="es-DO",
             viewport={"width": 1280, "height": 800},

@@ -29,12 +29,18 @@ function buildCandidateUrls(endpoint, preferredBase = "") {
 /**
  * Ejecuta una petición JSON resiliente contra las URLs candidatas sin usar keepalive (evita límite de 64 KiB).
  */
-async function requestJsonWithFallback(endpoint, { method = "POST", bodyData = null, maxRounds = 4, onStatusChange = null, preferredBase = "", extraHeaders = {} } = {}) {
+async function requestJsonWithFallback(endpoint, { method = "POST", bodyData = null, maxRounds = 4, onStatusChange = null, preferredBase = "", extraHeaders = {}, signal = null } = {}) {
   const candidates = buildCandidateUrls(endpoint, preferredBase);
   let lastError = null;
 
   for (let round = 1; round <= maxRounds; round++) {
     for (const { base, url } of candidates) {
+      if (signal?.aborted) {
+        const abortErr = new Error("Operación interrumpida por el usuario.");
+        abortErr.name = "AbortError";
+        abortErr.aborted = true;
+        throw abortErr;
+      }
       try {
         if (round > 1 && onStatusChange) {
           onStatusChange(`Esperando respuesta de la IA (procesando consulta, ronda ${round})...`);
@@ -47,7 +53,8 @@ async function requestJsonWithFallback(endpoint, { method = "POST", bodyData = n
             ...(bodyData !== null ? { "Content-Type": "application/json" } : {}),
             ...extraHeaders
           },
-          cache: "no-store"
+          cache: "no-store",
+          ...(signal ? { signal } : {})
         };
         if (bodyData !== null) {
           options.body = JSON.stringify(bodyData);
@@ -77,6 +84,10 @@ async function requestJsonWithFallback(endpoint, { method = "POST", bodyData = n
         lastError = httpErr;
       } catch (err) {
         lastError = err;
+        if (signal?.aborted || err?.name === "AbortError") {
+          err.aborted = true;
+          throw err;
+        }
         console.warn(`[Portal IA] Intento a ${url} (ronda ${round}):`, err.message);
         if (err.status >= 400 && err.status < 500) {
           throw err;
@@ -85,6 +96,12 @@ async function requestJsonWithFallback(endpoint, { method = "POST", bodyData = n
     }
 
     if (round < maxRounds) {
+      if (signal?.aborted) {
+        const abortErr = new Error("Operación interrumpida por el usuario.");
+        abortErr.name = "AbortError";
+        abortErr.aborted = true;
+        throw abortErr;
+      }
       await new Promise(r => setTimeout(r, 1200));
     }
   }
@@ -120,7 +137,8 @@ async function runAsyncJobWithPolling(
     getProgressMessage = null,
     isImmediateDone = null,
     preferBackendStage = false,
-    onJobStarted = null
+    onJobStarted = null,
+    signal = null
   } = {}
 ) {
   try {
@@ -128,7 +146,8 @@ async function runAsyncJobWithPolling(
       method: "POST",
       bodyData,
       maxRounds: 3,
-      onStatusChange
+      onStatusChange,
+      signal
     });
 
     const startData = startRes.data;
@@ -150,12 +169,44 @@ async function runAsyncJobWithPolling(
         // Ignorar errores en callback informativo
       }
     }
+    if (signal?.aborted) {
+      const abortErr = new Error("Automatización interrumpida por el usuario.");
+      abortErr.name = "AbortError";
+      abortErr.aborted = true;
+      abortErr.jobId = jobId;
+      abortErr.usedBase = startRes.usedBase;
+      throw abortErr;
+    }
 
     const startedAt = Date.now();
     let consecutiveErrors = 0;
 
     while (Date.now() - startedAt < maxWaitMs) {
-      await new Promise(r => setTimeout(r, pollIntervalMs));
+      await new Promise((resolve) => {
+        if (signal?.aborted) {
+          resolve();
+          return;
+        }
+        const timer = setTimeout(() => {
+          if (signal) signal.removeEventListener("abort", onAbort);
+          resolve();
+        }, pollIntervalMs);
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        if (signal) {
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+      });
+      if (signal?.aborted) {
+        const abortErr = new Error("Automatización interrumpida por el usuario.");
+        abortErr.name = "AbortError";
+        abortErr.aborted = true;
+        abortErr.jobId = jobId;
+        abortErr.usedBase = startRes.usedBase;
+        throw abortErr;
+      }
       const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
 
       if (onStatusChange && getProgressMessage) {
@@ -167,7 +218,8 @@ async function runAsyncJobWithPolling(
         const pollRes = await requestJsonWithFallback(`${statusBaseEndpoint}/${jobId}`, {
           method: "GET",
           maxRounds: 1,
-          preferredBase: startRes.usedBase
+          preferredBase: startRes.usedBase,
+          signal
         });
         consecutiveErrors = 0;
 
@@ -179,6 +231,12 @@ async function runAsyncJobWithPolling(
           return { data: pollRes.data, usedBase: startRes.usedBase };
         }
       } catch (err) {
+        if (signal?.aborted || err?.name === "AbortError") {
+          err.aborted = true;
+          err.jobId = jobId;
+          err.usedBase = startRes.usedBase;
+          throw err;
+        }
         consecutiveErrors += 1;
         if (err.status === 404 || consecutiveErrors >= 6) {
           throw err;
@@ -188,6 +246,9 @@ async function runAsyncJobWithPolling(
 
     throw new Error("Tiempo de espera agotado esperando la respuesta del servidor.");
   } catch (err) {
+    if (signal?.aborted || err?.name === "AbortError") {
+      throw err;
+    }
     if (err.status === 404 && fallbackDirectEndpoint) {
       return { data: await postToBackend(fallbackDirectEndpoint, bodyData, onStatusChange), usedBase: "" };
     }
@@ -242,9 +303,76 @@ export async function getPostulacionesUsuario(usuarioId) {
 }
 
 /**
+ * Actualiza el estado de seguimiento (aprobada, rechazada, sin_respuesta) de un CV enviado.
+ */
+export async function actualizarSeguimientoPostulacion({
+  usuarioId,
+  vacanteKey = "",
+  idOferta = "",
+  estadoSeguimiento = "sin_respuesta",
+  notaSeguimiento = undefined,
+}) {
+  return await postToBackend("/api/postulaciones/seguimiento", {
+    usuario_id: usuarioId,
+    vacante_key: vacanteKey,
+    id_oferta: idOferta,
+    estado_seguimiento: estadoSeguimiento,
+    ...(notaSeguimiento !== undefined ? { nota_seguimiento: notaSeguimiento } : {}),
+  });
+}
+
+/**
+ * Obtiene el mapa global de vacantes marcadas como ya no existentes/cerradas en sus portales.
+ */
+export async function getVacantesInexistentes() {
+  const { data } = await requestJsonWithFallback(
+    "/api/postulaciones/inexistentes",
+    {
+      method: "GET",
+      maxRounds: 1
+    }
+  );
+  return data;
+}
+
+/**
+ * Verifica en vivo si una vacante continúa vigente en su portal; si cerró/404/410, la bloquea globalmente.
+ */
+export async function verificarExistenciaVacante(vacanteInfo) {
+  const { data } = await requestJsonWithFallback(
+    "/api/postulaciones/verificar_existencia",
+    {
+      method: "POST",
+      bodyData: vacanteInfo,
+      maxRounds: 1
+    }
+  );
+  return data;
+}
+
+/**
+ * Verifica de forma pasiva un lote visible de vacantes y devuelve las detectadas como inexistentes.
+ */
+export async function verificarLoteVacantesExistencia(vacantes = [], usuarioId = "default_user") {
+  const { data } = await requestJsonWithFallback(
+    "/api/postulaciones/verificar_lote",
+    {
+      method: "POST",
+      bodyData: {
+        vacantes,
+        usuario_id: usuarioId || "default_user",
+        solo_pasivos: true
+      },
+      maxRounds: 1
+    }
+  );
+  return data;
+}
+
+/**
  * Ejecuta Pruebas_aplicar_vacantes.py en segundo plano apuntando al link de la vacante seleccionada.
  */
-export async function postAplicarAutomatizacion(vacanteInfo, onStatusChange, { onJobStarted = null } = {}) {
+export async function postAplicarAutomatizacion(vacanteInfo, onStatusChange, { onJobStarted = null, signal = null } = {}) {
   const { data, usedBase } = await runAsyncJobWithPolling(
     "/api/aplicar_automatico/start",
     "/api/aplicar_automatico/status",
@@ -255,6 +383,7 @@ export async function postAplicarAutomatizacion(vacanteInfo, onStatusChange, { o
       maxWaitMs: 180000,
       preferBackendStage: true,
       onJobStarted,
+      signal,
       getProgressMessage: (elapsedSec) => {
         if (elapsedSec >= 18) return "Inspeccionando formulario de postulación y generando captura...";
         if (elapsedSec >= 6) return "Verificando cuenta y abriendo vacante en Playwright...";
@@ -263,6 +392,54 @@ export async function postAplicarAutomatizacion(vacanteInfo, onStatusChange, { o
     }
   );
   return { ...data, usedBase };
+}
+
+/**
+ * Interrumpe una automatización en curso por `job_id` o por usuario y vacante.
+ */
+export async function cancelarAplicacionAutomatica(
+  {
+    jobId = "",
+    usuarioId = "",
+    vacanteKey = "",
+    idOferta = "",
+    urlOferta = "",
+    urlPostular = "",
+    puesto = "",
+    empresa = ""
+  } = {},
+  preferredBase = ""
+) {
+  const jid = String(jobId || "").trim();
+  if (jid) {
+    const { data, usedBase } = await requestJsonWithFallback(
+      `/api/aplicar_automatico/cancel/${encodeURIComponent(jid)}`,
+      {
+        method: "POST",
+        maxRounds: 1,
+        preferredBase
+      }
+    );
+    return { ...(data || {}), usedBase };
+  }
+  const { data, usedBase } = await requestJsonWithFallback(
+    "/api/aplicar_automatico/cancel_vacante",
+    {
+      method: "POST",
+      bodyData: {
+        usuario_id: usuarioId || undefined,
+        vacante_key: vacanteKey || undefined,
+        id_oferta: idOferta || undefined,
+        url_oferta: urlOferta || undefined,
+        url_postular: urlPostular || undefined,
+        puesto: puesto || undefined,
+        empresa: empresa || undefined
+      },
+      maxRounds: 1,
+      preferredBase
+    }
+  );
+  return { ...(data || {}), usedBase };
 }
 
 /**
@@ -293,6 +470,30 @@ export async function consultarEstadoJobAplicacion(jobId, preferredBase = "") {
     }
   );
   return { ...(data || {}), usedBase };
+}
+
+/**
+ * Abre una ventana normal de Google Chrome sobre el perfil persistente de Computrabajo para que
+ * el usuario complete manualmente el registro / reCAPTCHA v2 y cierre la ventana al terminar.
+ */
+export async function abrirAccesoManualComputrabajo({ usuario_id, correo_vacantes, url_objetivo } = {}) {
+  return await postToBackend("/api/aplicar_automatico/computrabajo/abrir_acceso", {
+    usuario_id: usuario_id || undefined,
+    correo_vacantes: correo_vacantes || undefined,
+    url_objetivo: url_objetivo || undefined
+  });
+}
+
+/**
+ * Abre una ventana normal de Google Chrome sobre el perfil persistente de Aldaba para que
+ * el usuario complete manualmente el PIN de verificación o código visual de validación.
+ */
+export async function abrirAccesoManualAldaba({ usuario_id, correo_vacantes, url_objetivo } = {}) {
+  return await postToBackend("/api/aplicar_automatico/aldaba/abrir_acceso", {
+    usuario_id: usuario_id || undefined,
+    correo_vacantes: correo_vacantes || undefined,
+    url_objetivo: url_objetivo || undefined
+  });
 }
 
 /**
@@ -614,4 +815,84 @@ export async function obtenerCurriculumsUsuario(usuarioId = "default_user") {
     maxRounds: 2
   });
   return data;
+}
+
+/**
+ * Consulta la cuota actual de vacantes automatizadas mediante el Chat IA (excluyendo errores).
+ */
+export async function obtenerCuotaChatUsuario(usuarioId = "default_user") {
+  const uid = encodeURIComponent((usuarioId || "default_user").trim() || "default_user");
+  const { data } = await requestJsonWithFallback(`/users/Chat_llm/cuota/${uid}`, {
+    method: "GET",
+    maxRounds: 1
+  });
+  return data;
+}
+
+/**
+ * Distingue si la entrada del buscador principal (`#TextInput`) es una búsqueda directa
+ * de vacantes (`"busqueda"`) o una petición específica para el asistente virtual (`"chat_ia"`).
+ */
+export function clasificarEntradaBuscador(texto) {
+  const raw = String(texto || "").trim();
+  if (!raw) return "busqueda";
+
+  const norm = raw
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (/^(?:ia|chat|asistente)\s*:/.test(norm)) {
+    return "chat_ia";
+  }
+
+  // 1. Petición de aplicar, postularse o automatizar vacantes
+  if (
+    /\b(?:automatiz(?:a|ar|ame|ate|e|en|o)\w*|mand(?:a|ar|ame|e)\s+(?:a\s+automatizar|(?:mi\s+|los\s+)?(?:cv|curriculum\w*))|postul(?:a|ame|ar|arme|arse|arte|ate|e|es|en)|aplic(?:a|ame|ar|arme|arse|arte|ate)|apliqu(?:e|es|en)|envi(?:a|ame|ar)\s+(?:mi\s+|los\s+)?(?:cv|curriculum\w*|postulacion\w*))\b/.test(
+      norm
+    )
+  ) {
+    return "chat_ia";
+  }
+
+  // 2. Investigación web, redes o URLs externas
+  if (
+    /https?:\/\/\S+/.test(norm) ||
+    /\b(?:en\s+google|google|instagram|facebook|linkedin|tiktok|youtube|redes?\s+social(?:es)?|investiga(?:me)?\s+(?:sobre\s+|a\s+)?(?:una?\s+|la\s+|esta\s+)?empresa)\b/.test(
+      norm
+    )
+  ) {
+    return "chat_ia";
+  }
+
+  // 3. Saludos o interacción directa con el asistente
+  if (
+    /^(?:hola|buenos\s+dias|buenas(?:\s+(?:tardes|noches|dias))?|hey|oye|disculpa|asistente)\b/.test(
+      norm
+    )
+  ) {
+    return "chat_ia";
+  }
+
+  // 4. Asesoría, preguntas abiertas y acciones específicas de chat
+  if (
+    /\b(?:ayud(?:a|ame|ar|arme)|consejos?|recomendacion(?:es)?|mejorar\s+(?:mi\s+)?(?:cv|curriculum|perfil)|revisa(?:me|r)?\s+(?:mi\s+)?(?:cv|curriculum)|carta\s+de\s+presentacion|entrevista|que\s+puedes\s+hacer|quien\s+eres|como\s+(?:funciona|puedo|hago|debo|mejorar|aplicar|postular)|explicame|dime\s+(?:como|que|cual)|por\s+que)\b/.test(
+      norm
+    )
+  ) {
+    return "chat_ia";
+  }
+
+  // 5. Consultas personalizadas que piden cruzar con el CV / perfil del usuario
+  if (
+    /\b(?:mi\s+(?:cv|curriculum|perfil)|mis\s+(?:cv|cvs|curriculums?|perfiles)|segun\s+(?:mi|mis)\s+(?:cv|curriculums?|perfil)|acorde\s+a\s+(?:mi|mis)|encaj\w*\s+(?:con\s+)?(?:mi|mis)|se\s+adapt\w*\s+a\s+(?:mi|mis))\b/.test(
+      norm
+    )
+  ) {
+    return "chat_ia";
+  }
+
+  return "busqueda";
 }

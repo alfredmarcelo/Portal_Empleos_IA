@@ -37,9 +37,24 @@ OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
 APP_FRONTEND_URL = os.getenv("APP_FRONTEND_URL", "http://localhost:5173")
 DEFAULT_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_trabajosdiarios.json")
 EMPLEATEYA_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_empleateya.json")
-CATALOGOS_VACANTES_DEFAULT = (DEFAULT_VACANTES_JSON, EMPLEATEYA_VACANTES_JSON)
+CHIRIPAS_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_chiripas.json")
+COMPUTRABAJO_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_computrabajo.json")
+ALDABA_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_aldaba.json")
+TUEMPLEORD_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_tuempleord.json")
+CATALOGOS_VACANTES_DEFAULT = (
+    DEFAULT_VACANTES_JSON,
+    EMPLEATEYA_VACANTES_JSON,
+    CHIRIPAS_VACANTES_JSON,
+    COMPUTRABAJO_VACANTES_JSON,
+    ALDABA_VACANTES_JSON,
+    TUEMPLEORD_VACANTES_JSON,
+)
 TRABAJOSDIARIOS_BASE = pru.TRABAJOSDIARIOS_BASE
 EMPLEATEYA_BASE = "https://empleateya.mt.gob.do"
+CHIRIPAS_BASE = "https://chiripas.com"
+COMPUTRABAJO_BASE = "https://do.computrabajo.com"
+ALDABA_BASE = "https://www.aldaba.com"
+TUEMPLEORD_BASE = "https://tuempleord.do"
 SCREENSHOTS_DIR = pru.SCREENSHOTS_DIR
 CAMPOS_EXCLUSION_SALARIO = (
     "pretension_salarial",
@@ -853,30 +868,68 @@ def detectar_plataforma_vacante(
     ruta_json: Optional[str] = None,
     plataforma: Optional[str] = None,
 ) -> str:
-    """Identifica el slug canónico (`empleateya` o `trabajosdiarios`) a partir de plataforma, URL o catálogo."""
+    """Identifica el slug canónico (`empleateya`, `chiripas`, `computrabajo`, `aldaba`, `tuempleord` o `trabajosdiarios`)."""
     plat = (plataforma or "").strip().lower()
     if plat in ("empleateya", "rdtrabaja", "mt.gob.do"):
         return "empleateya"
+    if "chiripas" in plat:
+        return "chiripas"
+    if "computrabajo" in plat:
+        return "computrabajo"
+    if "aldaba" in plat:
+        return "aldaba"
+    if "tuempleord" in plat or "tu empleo" in plat:
+        return "tuempleord"
     if plat == "trabajosdiarios":
         return "trabajosdiarios"
     url_low = str(url_vacante or "").strip().lower()
     if "empleateya.mt.gob.do" in url_low or "#/empleo/" in url_low or "mt.gob.do" in url_low:
         return "empleateya"
+    if "chiripas.com" in url_low:
+        return "chiripas"
+    if "computrabajo.com" in url_low:
+        return "computrabajo"
+    if "aldaba.com" in url_low:
+        return "aldaba"
+    if "tuempleord.do" in url_low:
+        return "tuempleord"
     if "trabajosdiarios.com" in url_low:
         return "trabajosdiarios"
     if ruta_json and "empleateya" in os.path.basename(ruta_json).lower():
         return "empleateya"
+    if ruta_json and "chiripas" in os.path.basename(ruta_json).lower():
+        return "chiripas"
+    if ruta_json and "computrabajo" in os.path.basename(ruta_json).lower():
+        return "computrabajo"
+    if ruta_json and "aldaba" in os.path.basename(ruta_json).lower():
+        return "aldaba"
+    if ruta_json and "tuempleord" in os.path.basename(ruta_json).lower():
+        return "tuempleord"
     return "trabajosdiarios"
 
 
 def _extraer_id_oferta_url(url: Optional[str]) -> str:
-    """Extrae el ID numérico de oferta desde URLs de TrabajosDiarios o Empléate Ya."""
+    """Extrae el ID de oferta desde URLs de TrabajosDiarios, Empléate Ya, Chiripas, Computrabajo o Aldaba."""
     if not url:
         return ""
     s = str(url)
+    s_low = s.lower()
     m_ey = re.search(r"[?&#]id=(\d+)", s)
-    if m_ey and ("empleateya" in s.lower() or "mt.gob.do" in s.lower() or "#/empleo" in s.lower()):
+    if m_ey and ("empleateya" in s_low or "mt.gob.do" in s_low or "#/empleo" in s_low):
         return m_ey.group(1)
+    m_ch = re.search(r"/empleo/[^?#]+/(\d+)(?:[/?#]|$)", s)
+    if m_ch and "chiripas.com" in s_low:
+        return m_ch.group(1)
+    if "computrabajo.com" in s_low:
+        m_ct_oi = re.search(r"[?&#]oi=([A-Fa-f0-9]{16,40})\b", s)
+        if m_ct_oi:
+            return m_ct_oi.group(1).upper()
+        m_ct_slug = re.search(r"-([A-Fa-f0-9]{20,40})(?:[?#]|$)", s)
+        if m_ct_slug:
+            return m_ct_slug.group(1).upper()
+    m_al = re.search(r"[?&#]oferta=(\d+)", s, re.IGNORECASE)
+    if m_al and "aldaba.com" in s_low:
+        return m_al.group(1)
     m = re.search(r"/(?:trabajo|postular)(?:/postular)?/(\d+)", s)
     if m:
         return m.group(1)
@@ -1009,23 +1062,41 @@ def resolver_vacante_desde_json(
         "trabajosdiarios.com" in url_low
         or "empleateya" in url_low
         or "mt.gob.do" in url_low
+        or "chiripas.com" in url_low
+        or "computrabajo.com" in url_low
+        or "aldaba.com" in url_low
+        or "tuempleord.do" in url_low
     ):
         return None
 
     plat_hint = detectar_plataforma_vacante(url_vacante=url_vacante, plataforma=plataforma)
     tiene_hint_url = (
-        plat_hint == "empleateya"
+        plat_hint in ("empleateya", "chiripas", "computrabajo", "aldaba", "tuempleord")
         or "trabajosdiarios.com" in url_low
         or bool((plataforma or "").strip())
     )
     if tiene_hint_url:
-        rutas = (
-            [EMPLEATEYA_VACANTES_JSON]
-            if plat_hint == "empleateya"
-            else [DEFAULT_VACANTES_JSON]
-        )
+        if plat_hint == "empleateya":
+            rutas = [EMPLEATEYA_VACANTES_JSON]
+        elif plat_hint == "chiripas":
+            rutas = [CHIRIPAS_VACANTES_JSON]
+        elif plat_hint == "computrabajo":
+            rutas = [COMPUTRABAJO_VACANTES_JSON]
+        elif plat_hint == "aldaba":
+            rutas = [ALDABA_VACANTES_JSON]
+        elif plat_hint == "tuempleord":
+            rutas = [TUEMPLEORD_VACANTES_JSON]
+        else:
+            rutas = [DEFAULT_VACANTES_JSON]
     else:
-        rutas = [DEFAULT_VACANTES_JSON, EMPLEATEYA_VACANTES_JSON]
+        rutas = [
+            DEFAULT_VACANTES_JSON,
+            EMPLEATEYA_VACANTES_JSON,
+            CHIRIPAS_VACANTES_JSON,
+            COMPUTRABAJO_VACANTES_JSON,
+            ALDABA_VACANTES_JSON,
+            TUEMPLEORD_VACANTES_JSON,
+        ]
 
     for r in rutas:
         match = _resolver_en_catalogo_unico(
@@ -1045,6 +1116,7 @@ def elegir_vacante_desde_json_ia(
     cv: Dict[str, Any],
     busqueda: Optional[str] = None,
     ids_excluidos: Optional[set] = None,
+    origen: Optional[str] = None,
 ) -> Tuple[int, Optional[Dict[str, Any]]]:
     """Selecciona con Ollama la vacante más afín directamente desde el JSON raspado."""
     excluidos = set(str(x) for x in (ids_excluidos or set()))
@@ -1121,6 +1193,7 @@ def elegir_vacante_desde_json_ia(
 
     sel = muestra[idx]
     vid = str(sel.get("id_oferta") or _extraer_id_oferta_url(sel.get("url_oferta")))
+    origen_nombre = (origen or "").strip() or "vacantes_trabajosdiarios.json"
     return len(disponibles), {
         "id": vid,
         "puesto": sel.get("puesto") or "",
@@ -1131,9 +1204,9 @@ def elegir_vacante_desde_json_ia(
         "resumen_tarjeta": f"{sel.get('puesto', '')} - {sel.get('empresa', '')} ({sel.get('ubicacion', '')})".strip(),
         "descripcion_json": sel.get("resumen_corto") or sel.get("descripcion") or "",
         "afinidad_pct": ranking.get("afinidad_pct"),
-        "motivo_ia": ranking.get("motivo") or "Seleccionada desde vacantes_trabajosdiarios.json",
+        "motivo_ia": ranking.get("motivo") or f"Seleccionada desde {origen_nombre}",
         "modelo_ia": ranking.get("_modelo_usado") or "",
-        "origen": "vacantes_trabajosdiarios.json",
+        "origen": origen_nombre,
     }
 
 
@@ -1352,6 +1425,16 @@ async def procesar_postulacion_vacante(
         }
 
     await page.wait_for_timeout(1200)
+    if resp is not None and resp.status in (404, 410):
+        return {
+            "vacante_url": page.url or vacante_url,
+            "titulo": "",
+            "estado": "imposible_postular",
+            "imposible": True,
+            "no_existe": True,
+            "enviado": False,
+            "detalle": f"La oferta ya no existe en TrabajosDiarios (HTTP {resp.status}).",
+        }
     if resp is not None and resp.status >= 400:
         return {
             "vacante_url": page.url or vacante_url,
@@ -1383,6 +1466,7 @@ async def procesar_postulacion_vacante(
             "titulo": "",
             "estado": "imposible_postular",
             "imposible": True,
+            "no_existe": True,
             "enviado": False,
             "detalle": f"La vacante ya cerró o fue eliminada en el portal (redirigió a {page.url}).",
         }
@@ -1417,6 +1501,10 @@ async def procesar_postulacion_vacante(
             "ha finalizado el plazo",
             "oferta no encontrada",
             "oferta eliminada",
+            "página no encontrada",
+            "pagina no encontrada",
+            "aviso finalizado",
+            "ya no acepta aplicaciones",
         )
     ):
         await _capturar(page, "apply_04_vacante_no_disponible.png", reporte)
@@ -1425,6 +1513,7 @@ async def procesar_postulacion_vacante(
             "titulo": info_vac["titulo"],
             "estado": "imposible_postular",
             "imposible": True,
+            "no_existe": True,
             "enviado": False,
             "detalle": "La oferta ya cerró, expiró o fue eliminada en el portal.",
         }
@@ -1756,7 +1845,26 @@ def _persistir_resultado_postulacion_bd(
 ) -> None:
     """Persiste en `Postulaciones_App` el resultado final de cualquier portal soportado."""
     if uid == "default_user":
-        if res_post.get("imposible") or res_post.get("estado") in ("imposible_postular", "bloqueado_antibot"):
+        es_inex_anon = bool(res_post.get("no_existe") or res_post.get("estado") == "vacante_no_existe")
+        if es_inex_anon:
+            try:
+                from postulaciones_db import db_registrar_vacante_no_existe
+                reporte["estado_vacante_bd"] = db_registrar_vacante_no_existe(
+                    id_oferta=elegida.get("id") or id_oferta_fallback,
+                    url_oferta=elegida.get("url_oferta") or elegida.get("href") or url_fallback or "",
+                    url_postular=elegida.get("url_postular") or "",
+                    puesto=elegida.get("puesto") or res_post.get("titulo") or puesto_fallback or "",
+                    empresa=elegida.get("empresa") or empresa_fallback or "",
+                    nombre_portal=nombre_portal,
+                    motivo=res_post.get("detalle") or "La vacante ya no existe en su portal.",
+                    origen="automatizacion",
+                )
+            except Exception:
+                pass
+            reporte["no_existe"] = True
+            reporte["estado"] = "imposible_postular"
+            reporte["detalle"] = res_post.get("detalle") or ""
+        elif res_post.get("imposible") or res_post.get("estado") in ("imposible_postular", "bloqueado_antibot"):
             reporte["estado"] = "imposible_postular"
             reporte["detalle"] = res_post.get("detalle") or ""
         elif res_post.get("fallo"):
@@ -1778,6 +1886,7 @@ def _persistir_resultado_postulacion_bd(
         emp_el = elegida.get("empresa") or empresa_fallback or ""
 
         if res_post.get("enviado") or res_post.get("ya_postulada"):
+            cv_info = reporte.get("cv_usado") if isinstance(reporte.get("cv_usado"), dict) else {}
             reporte["estado_vacante_bd"] = db_registrar_vacante_postulada_exito(
                 usuario_id=uid,
                 id_oferta=vid_elegida,
@@ -1789,10 +1898,16 @@ def _persistir_resultado_postulacion_bd(
                 correo_usado=email_objetivo,
                 modo=res_post.get("modo") or "",
                 url_confirmacion=res_post.get("url_confirmacion") or "",
+                cv_id=str(cv_info.get("cv_id") or ""),
+                cv_nombre=str(cv_info.get("cv_nombre") or ""),
+                ubicacion=str(elegida.get("ubicacion") or ""),
+                modalidad=str(elegida.get("modalidad") or ""),
+                sueldo=str(elegida.get("formato_sueldo") or elegida.get("sueldo") or ""),
             )
             reporte["estado"] = "completado"
-        elif res_post.get("imposible") or res_post.get("estado") in ("imposible_postular", "bloqueado_antibot"):
+        elif res_post.get("no_existe") or res_post.get("estado") == "vacante_no_existe" or res_post.get("imposible") or res_post.get("estado") in ("imposible_postular", "bloqueado_antibot"):
             err_imp = res_post.get("detalle") or "Vacante imposible de postularse automáticamente."
+            es_inex = bool(res_post.get("no_existe") or res_post.get("estado") == "vacante_no_existe")
             reporte["estado_vacante_bd"] = db_registrar_fallo_o_imposible_vacante(
                 usuario_id=uid,
                 id_oferta=vid_elegida,
@@ -1804,7 +1919,10 @@ def _persistir_resultado_postulacion_bd(
                 imposible=True,
                 error=err_imp,
                 correo_usado=email_objetivo,
+                no_existe=es_inex,
             )
+            if es_inex or (reporte.get("estado_vacante_bd") or {}).get("no_existe"):
+                reporte["no_existe"] = True
             reporte["estado"] = "imposible_postular"
             reporte["detalle"] = err_imp
         elif res_post.get("fallo") or (enviar and not res_post.get("enviado")):
@@ -1879,14 +1997,7 @@ async def ejecutar_aplicacion_vacantes(
         plataforma=None if plataforma in (None, "", "auto") else plataforma,
     )
     if plat_resuelta == "trabajosdiarios" and solicitada_explicita and not (url_vacante or "").strip() and not (plataforma in ("trabajosdiarios",)):
-        # Comprobar si la vacante solicitada por ID/puesto pertenece a Empléate Ya cuando no llegó URL
-        m_ey_probe = resolver_vacante_desde_json(
-            ruta_json=EMPLEATEYA_VACANTES_JSON,
-            id_oferta=id_oferta,
-            url_vacante=url_vacante,
-            puesto=puesto,
-            empresa=empresa,
-        )
+        # Comprobar si la vacante solicitada por ID/puesto pertenece a Empléate Ya o Chiripas cuando no llegó URL
         m_td_probe = resolver_vacante_desde_json(
             ruta_json=DEFAULT_VACANTES_JSON,
             id_oferta=id_oferta,
@@ -1894,10 +2005,60 @@ async def ejecutar_aplicacion_vacantes(
             puesto=puesto,
             empresa=empresa,
         )
-        if m_ey_probe and not m_td_probe:
-            plat_resuelta = "empleateya"
+        if not m_td_probe:
+            m_ey_probe = resolver_vacante_desde_json(
+                ruta_json=EMPLEATEYA_VACANTES_JSON,
+                id_oferta=id_oferta,
+                url_vacante=url_vacante,
+                puesto=puesto,
+                empresa=empresa,
+            )
+            m_ch_probe = resolver_vacante_desde_json(
+                ruta_json=CHIRIPAS_VACANTES_JSON,
+                id_oferta=id_oferta,
+                url_vacante=url_vacante,
+                puesto=puesto,
+                empresa=empresa,
+            )
+            m_ct_probe = resolver_vacante_desde_json(
+                ruta_json=COMPUTRABAJO_VACANTES_JSON,
+                id_oferta=id_oferta,
+                url_vacante=url_vacante,
+                puesto=puesto,
+                empresa=empresa,
+            )
+            m_al_probe = resolver_vacante_desde_json(
+                ruta_json=ALDABA_VACANTES_JSON,
+                id_oferta=id_oferta,
+                url_vacante=url_vacante,
+                puesto=puesto,
+                empresa=empresa,
+            )
+            m_tu_probe = resolver_vacante_desde_json(
+                ruta_json=TUEMPLEORD_VACANTES_JSON,
+                id_oferta=id_oferta,
+                url_vacante=url_vacante,
+                puesto=puesto,
+                empresa=empresa,
+            )
+            if m_ey_probe:
+                plat_resuelta = "empleateya"
+            elif m_ch_probe:
+                plat_resuelta = "chiripas"
+            elif m_ct_probe:
+                plat_resuelta = "computrabajo"
+            elif m_al_probe:
+                plat_resuelta = "aldaba"
+            elif m_tu_probe:
+                plat_resuelta = "tuempleord"
 
-    nombre_portal = "Empléate Ya" if plat_resuelta == "empleateya" else "TrabajosDiarios"
+    nombre_portal = {
+        "empleateya": "Empléate Ya",
+        "chiripas": "Chiripas",
+        "computrabajo": "Computrabajo",
+        "aldaba": "Aldaba",
+        "tuempleord": "Tu Empleo RD",
+    }.get(plat_resuelta, "TrabajosDiarios")
     storage_state_path, _ = pru.obtener_paths_plataforma_usuario(uid, plataforma=plat_resuelta)
     cv = pru.cargar_perfil_cv(
         email_objetivo,
@@ -1986,7 +2147,7 @@ async def ejecutar_aplicacion_vacantes(
             if vacantes_ey:
                 excl_ey = set(str(x) for x in (excluir_ids or []) if str(x).strip())
                 total_ey, elegida_ey = elegir_vacante_desde_json_ia(
-                    vacantes_ey, cv, busqueda=busqueda, ids_excluidos=excl_ey
+                    vacantes_ey, cv, busqueda=busqueda, ids_excluidos=excl_ey, origen=os.path.basename(ruta_ey)
                 )
                 reporte["vacantes_encontradas"] = total_ey
 
@@ -2069,11 +2230,17 @@ async def ejecutar_aplicacion_vacantes(
             res_post_ey = {
                 "enviado": False,
                 "ya_postulada": False,
-                "fallo": True,
+                "imposible": bool(res_ey.get("imposible") or res_ey.get("no_existe")),
+                "no_existe": bool(res_ey.get("no_existe")),
+                "fallo": not bool(res_ey.get("imposible") or res_ey.get("no_existe")),
                 "detalle": res_ey.get("error") or "No se pudo completar el flujo en Empléate Ya.",
             }
         elif not res_ey.get("ok"):
-            res_post_ey.setdefault("fallo", True)
+            if res_ey.get("no_existe"):
+                res_post_ey["no_existe"] = True
+                res_post_ey["imposible"] = True
+            else:
+                res_post_ey.setdefault("fallo", True)
             res_post_ey.setdefault("detalle", res_ey.get("error") or res_post_ey.get("motivo_pausa") or "")
         reporte["resultado_postulacion"] = res_post_ey
         _persistir_resultado_postulacion_bd(
@@ -2091,7 +2258,481 @@ async def ejecutar_aplicacion_vacantes(
         )
         return reporte
 
-    pdf_filename = "cv_app_principal.pdf" if uid == "default_user" else f"cv_app_{pru._slug_seguro(uid)}.pdf"
+    if plat_resuelta == "chiripas":
+        from chiripas_automation import aplicar_vacante_chiripas
+
+        ruta_ch = json_vacantes or CHIRIPAS_VACANTES_JSON
+        elegida_ch = None
+        if solicitada_explicita:
+            m_ch = resolver_vacante_desde_json(
+                ruta_json=ruta_ch,
+                id_oferta=id_oferta,
+                url_vacante=url_vacante,
+                puesto=puesto,
+                empresa=empresa,
+                plataforma="chiripas",
+            )
+            if m_ch:
+                desc_ch = m_ch.get("descripcion") or m_ch.get("requisitos") or ""
+                if desc_ch:
+                    cv = pru.cargar_perfil_cv(
+                        email_objetivo,
+                        usuario_id=uid,
+                        usuario_doc=usuario_doc,
+                        puesto_objetivo=m_ch.get("puesto") or puesto or busqueda,
+                        descripcion_objetivo=desc_ch,
+                        cv_id=cv_id,
+                    )
+                elegida_ch = {
+                    "id": str(m_ch.get("id_oferta") or _extraer_id_oferta_url(m_ch.get("url_oferta")) or id_oferta or ""),
+                    "puesto": m_ch.get("puesto") or puesto or "",
+                    "empresa": m_ch.get("empresa") or empresa or "",
+                    "href": m_ch.get("url_oferta") or url_vacante or CHIRIPAS_BASE,
+                    "url_oferta": m_ch.get("url_oferta") or url_vacante or "",
+                    "url_postular": m_ch.get("url_postular") or "",
+                    "origen": "vacantes_chiripas.json",
+                }
+                reporte["vacantes_encontradas"] = 1
+        elif os.path.exists(ruta_ch):
+            vacantes_ch = cargar_vacantes_json(ruta_ch)
+            if vacantes_ch:
+                excl_ch = set(str(x) for x in (excluir_ids or []) if str(x).strip())
+                total_ch, elegida_ch = elegir_vacante_desde_json_ia(
+                    vacantes_ch, cv, busqueda=busqueda, ids_excluidos=excl_ch, origen=os.path.basename(ruta_ch)
+                )
+                reporte["vacantes_encontradas"] = total_ch
+
+        if not elegida_ch:
+            elegida_ch = {
+                "id": str(id_oferta or _extraer_id_oferta_url(url_vacante) or ""),
+                "puesto": puesto or "",
+                "empresa": empresa or "",
+                "href": url_vacante or CHIRIPAS_BASE,
+                "url_oferta": url_vacante or "",
+                "url_postular": "",
+                "origen": "solicitud_directa" if solicitada_explicita else "sin_catalogo",
+            }
+
+        reporte["vacante_elegida"] = elegida_ch
+        res_ch = await aplicar_vacante_chiripas(
+            usuario_id=uid,
+            email=email_objetivo,
+            id_oferta=elegida_ch.get("id") or None,
+            url_vacante=elegida_ch.get("url_oferta") or url_vacante,
+            puesto_objetivo=elegida_ch.get("puesto") or puesto,
+            empresa_objetivo=elegida_ch.get("empresa") or empresa,
+            enviar=enviar,
+            headless=headless,
+            perfil_cv=cv,
+            cv_id=cv_id,
+            usuario_doc=usuario_doc,
+        )
+        reporte["estado_cuenta_plataforma"] = res_ch.get("auth") or {}
+        capturas_ch = res_ch.get("capturas") or res_ch.get("screenshots") or []
+        reporte["capturas"].extend(capturas_ch)
+        if res_ch.get("pdf_cv_generado"):
+            reporte["pdf_cv_generado"] = res_ch["pdf_cv_generado"]
+
+        err_txt = " | ".join(str(x) for x in (res_ch.get("errores") or []) if str(x).strip())
+        if res_ch.get("estado") in ("pendiente_validacion_correo", "cuenta_en_pausa", "cuenta_existente_requiere_clave"):
+            reporte["estado"] = res_ch["estado"]
+            reporte["detalle"] = err_txt or "La cuenta en Chiripas requiere verificación, recuperación de clave o está en pausa temporal."
+            return reporte
+        res_post_ch = {
+            "vacante_url": res_ch.get("vacante_url") or elegida_ch.get("url_oferta") or "",
+            "titulo": res_ch.get("titulo") or elegida_ch.get("puesto") or "",
+            "enviado": bool(res_ch.get("enviado")),
+            "ya_postulada": bool(res_ch.get("ya_postulada")),
+            "imposible": bool(res_ch.get("imposible")),
+            "no_existe": bool(res_ch.get("no_existe")),
+            "fallo": bool(err_txt and not res_ch.get("enviado") and not res_ch.get("ya_postulada") and not res_ch.get("imposible")),
+            "modo": res_ch.get("modo") or ("enviado" if res_ch.get("enviado") else "pre_envio"),
+            "motivo_pausa": res_ch.get("motivo_pausa") or "",
+            "url_confirmacion": res_ch.get("url_confirmacion") or "",
+            "detalle": res_ch.get("motivo_imposible") or err_txt or res_ch.get("motivo_pausa") or "",
+            "capturas": capturas_ch,
+        }
+        reporte["resultado_postulacion"] = res_post_ch
+        _persistir_resultado_postulacion_bd(
+            uid=uid,
+            elegida=elegida_ch,
+            res_post=res_post_ch,
+            reporte=reporte,
+            email_objetivo=email_objetivo,
+            nombre_portal="Chiripas",
+            id_oferta_fallback=id_oferta,
+            url_fallback=url_vacante or "",
+            puesto_fallback=puesto or "",
+            empresa_fallback=empresa or "",
+            enviar=enviar,
+        )
+        return reporte
+
+    if plat_resuelta == "computrabajo":
+        from computrabajo_automation import aplicar_vacante_computrabajo
+
+        ruta_ct = json_vacantes or COMPUTRABAJO_VACANTES_JSON
+        elegida_ct = None
+        if solicitada_explicita:
+            m_ct = resolver_vacante_desde_json(
+                ruta_json=ruta_ct,
+                id_oferta=id_oferta,
+                url_vacante=url_vacante,
+                puesto=puesto,
+                empresa=empresa,
+                plataforma="computrabajo",
+            )
+            if m_ct:
+                desc_ct = m_ct.get("descripcion") or m_ct.get("requisitos") or ""
+                if isinstance(desc_ct, list):
+                    desc_ct = "\n".join(str(x) for x in desc_ct)
+                if desc_ct:
+                    cv = pru.cargar_perfil_cv(
+                        email_objetivo,
+                        usuario_id=uid,
+                        usuario_doc=usuario_doc,
+                        puesto_objetivo=m_ct.get("puesto") or puesto or busqueda,
+                        descripcion_objetivo=desc_ct,
+                        cv_id=cv_id,
+                    )
+                elegida_ct = {
+                    "id": str(m_ct.get("id_oferta") or _extraer_id_oferta_url(m_ct.get("url_oferta")) or id_oferta or ""),
+                    "puesto": m_ct.get("puesto") or puesto or "",
+                    "empresa": m_ct.get("empresa") or empresa or "",
+                    "href": m_ct.get("url_oferta") or url_vacante or COMPUTRABAJO_BASE,
+                    "url_oferta": m_ct.get("url_oferta") or url_vacante or "",
+                    "url_postular": (m_ct.get("detalles") or {}).get("url_postular_portal") or m_ct.get("url_postular") or "",
+                    "origen": "vacantes_computrabajo.json",
+                }
+                reporte["vacantes_encontradas"] = 1
+        elif os.path.exists(ruta_ct):
+            vacantes_ct = cargar_vacantes_json(ruta_ct)
+            if vacantes_ct:
+                excl_ct = set(str(x) for x in (excluir_ids or []) if str(x).strip())
+                total_ct, elegida_ct = elegir_vacante_desde_json_ia(
+                    vacantes_ct, cv, busqueda=busqueda, ids_excluidos=excl_ct, origen=os.path.basename(ruta_ct)
+                )
+                reporte["vacantes_encontradas"] = total_ct
+
+        if not elegida_ct:
+            elegida_ct = {
+                "id": str(_extraer_id_oferta_url(url_vacante) or id_oferta or ""),
+                "puesto": puesto or "",
+                "empresa": empresa or "",
+                "href": url_vacante or COMPUTRABAJO_BASE,
+                "url_oferta": url_vacante or "",
+                "url_postular": "",
+                "origen": "solicitud_directa" if solicitada_explicita else "sin_catalogo",
+            }
+
+        reporte["vacante_elegida"] = elegida_ct
+        res_ct = await aplicar_vacante_computrabajo(
+            usuario_id=uid,
+            email=email_objetivo,
+            id_oferta=elegida_ct.get("id") or None,
+            url_vacante=elegida_ct.get("url_oferta") or url_vacante,
+            puesto_objetivo=elegida_ct.get("puesto") or puesto,
+            empresa_objetivo=elegida_ct.get("empresa") or empresa,
+            enviar=enviar,
+            headless=headless,
+            perfil_cv=cv,
+            cv_id=cv_id,
+            usuario_doc=usuario_doc,
+        )
+        reporte["estado_cuenta_plataforma"] = res_ct.get("auth") or {}
+        capturas_ct = res_ct.get("capturas") or res_ct.get("screenshots") or []
+        reporte["capturas"].extend(capturas_ct)
+        if res_ct.get("pdf_cv_generado"):
+            reporte["pdf_cv_generado"] = res_ct["pdf_cv_generado"]
+
+        err_ct = " | ".join(str(x) for x in (res_ct.get("errores") or []) if str(x).strip())
+        if res_ct.get("estado") in ("captcha_registro_requerido", "cuenta_existente_requiere_clave", "acceso_403_headless", "perfil_en_uso"):
+            reporte["estado"] = res_ct["estado"]
+            reporte["detalle"] = err_ct or "Computrabajo requiere verificación manual inicial o actualizar la contraseña de la cuenta."
+            return reporte
+
+        res_post_ct = {
+            "vacante_url": res_ct.get("vacante_url") or elegida_ct.get("url_oferta") or "",
+            "titulo": res_ct.get("titulo") or elegida_ct.get("puesto") or "",
+            "enviado": bool(res_ct.get("enviado")),
+            "ya_postulada": bool(res_ct.get("ya_postulada")),
+            "imposible": bool(res_ct.get("imposible")),
+            "no_existe": bool(res_ct.get("no_existe")),
+            "fallo": bool(err_ct and not res_ct.get("enviado") and not res_ct.get("ya_postulada") and not res_ct.get("imposible")),
+            "modo": res_ct.get("modo") or ("enviado" if res_ct.get("enviado") else "pre_envio"),
+            "motivo_pausa": res_ct.get("motivo_pausa") or "",
+            "url_confirmacion": res_ct.get("url_confirmacion") or "",
+            "detalle": res_ct.get("motivo_imposible") or err_ct or res_ct.get("motivo_pausa") or "",
+            "capturas": capturas_ct,
+        }
+        reporte["resultado_postulacion"] = res_post_ct
+        _persistir_resultado_postulacion_bd(
+            uid=uid,
+            elegida=elegida_ct,
+            res_post=res_post_ct,
+            reporte=reporte,
+            email_objetivo=email_objetivo,
+            nombre_portal="Computrabajo",
+            id_oferta_fallback=id_oferta,
+            url_fallback=url_vacante or "",
+            puesto_fallback=puesto or "",
+            empresa_fallback=empresa or "",
+            enviar=enviar,
+        )
+        return reporte
+
+    if plat_resuelta == "tuempleord":
+        from tuempleord_automation import aplicar_vacante_tuempleord
+
+        ruta_tu = json_vacantes or TUEMPLEORD_VACANTES_JSON
+        elegida_tu = None
+        if solicitada_explicita:
+            m_tu = resolver_vacante_desde_json(
+                ruta_json=ruta_tu,
+                id_oferta=id_oferta,
+                url_vacante=url_vacante,
+                puesto=puesto,
+                empresa=empresa,
+                plataforma="tuempleord",
+            )
+            if m_tu:
+                desc_tu = m_tu.get("descripcion") or m_tu.get("resumen_corto") or ""
+                if desc_tu:
+                    cv = pru.cargar_perfil_cv(
+                        email_objetivo,
+                        usuario_id=uid,
+                        usuario_doc=usuario_doc,
+                        puesto_objetivo=m_tu.get("puesto") or puesto or busqueda,
+                        descripcion_objetivo=desc_tu,
+                        cv_id=cv_id,
+                    )
+                elegida_tu = {
+                    "id": str(m_tu.get("id_oferta") or _extraer_id_oferta_url(m_tu.get("url_oferta")) or id_oferta or ""),
+                    "puesto": m_tu.get("puesto") or puesto or "",
+                    "empresa": m_tu.get("empresa") or empresa or "",
+                    "href": m_tu.get("url_oferta") or url_vacante or TUEMPLEORD_BASE,
+                    "url_oferta": m_tu.get("url_oferta") or url_vacante or "",
+                    "url_postular": m_tu.get("url_postular") or m_tu.get("url_oferta") or url_vacante or "",
+                    "origen": "vacantes_tuempleord.json",
+                }
+                reporte["vacantes_encontradas"] = 1
+        elif os.path.exists(ruta_tu):
+            vacantes_tu = cargar_vacantes_json(ruta_tu)
+            if vacantes_tu:
+                excl_tu = set(str(x) for x in (excluir_ids or []) if str(x).strip())
+                total_tu, elegida_tu = elegir_vacante_desde_json_ia(
+                    vacantes_tu, cv, busqueda=busqueda, ids_excluidos=excl_tu, origen=os.path.basename(ruta_tu)
+                )
+                reporte["vacantes_encontradas"] = total_tu
+
+        if not elegida_tu:
+            elegida_tu = {
+                "id": str(_extraer_id_oferta_url(url_vacante) or id_oferta or ""),
+                "puesto": puesto or "",
+                "empresa": empresa or "",
+                "href": url_vacante or TUEMPLEORD_BASE,
+                "url_oferta": url_vacante or "",
+                "url_postular": url_vacante or "",
+                "origen": "solicitud_directa" if solicitada_explicita else "sin_catalogo",
+            }
+
+        reporte["vacante_elegida"] = elegida_tu
+        res_tu = await aplicar_vacante_tuempleord(
+            usuario_id=uid,
+            email=email_objetivo,
+            id_oferta=elegida_tu.get("id") or None,
+            url_vacante=elegida_tu.get("url_oferta") or url_vacante,
+            puesto_objetivo=elegida_tu.get("puesto") or puesto,
+            empresa_objetivo=elegida_tu.get("empresa") or empresa,
+            enviar=enviar,
+            headless=headless,
+            perfil_cv=cv,
+            cv_id=cv_id,
+            usuario_doc=usuario_doc,
+            rapida=rapido,
+        )
+        reporte["estado_cuenta_plataforma"] = res_tu.get("auth") or {}
+        reporte["cv_usado"] = res_tu.get("cv_usado") or {
+            "cv_id": cv.get("cv_id"),
+            "cv_nombre": cv.get("cv_nombre"),
+            "cv_alternativo_seleccionado": bool(cv.get("cv_alternativo_seleccionado")),
+            "principal": bool(cv.get("principal")),
+        }
+        capturas_tu = res_tu.get("capturas") or []
+        reporte["capturas"].extend(capturas_tu)
+        if res_tu.get("ruta_pdf_cv"):
+            reporte["pdf_cv_generado"] = res_tu["ruta_pdf_cv"]
+        if res_tu.get("correo_preview"):
+            reporte["correo_preview"] = res_tu["correo_preview"]
+
+        err_tu = " | ".join(str(x) for x in (res_tu.get("errores") or []) if str(x).strip())
+        if res_tu.get("estado") in ("captcha_registro_requerido", "pendiente_validacion_correo"):
+            reporte["estado"] = res_tu["estado"]
+            reporte["detalle"] = err_tu or "Tu Empleo RD requiere autorizar Gmail OAuth antes de enviar la postulación."
+            return reporte
+
+        res_post_tu = {
+            "vacante_url": res_tu.get("vacante_url") or elegida_tu.get("url_oferta") or "",
+            "titulo": res_tu.get("titulo") or elegida_tu.get("puesto") or "",
+            "enviado": bool(res_tu.get("enviado")),
+            "ya_postulada": bool(res_tu.get("ya_postulada")),
+            "imposible": bool(res_tu.get("imposible")),
+            "no_existe": bool(res_tu.get("no_existe")),
+            "fallo": bool(err_tu and not res_tu.get("enviado") and not res_tu.get("ya_postulada") and not res_tu.get("imposible")),
+            "modo": res_tu.get("modo") or ("enviado" if res_tu.get("enviado") else "pre_envio"),
+            "motivo_pausa": res_tu.get("motivo_pausa") or "",
+            "url_confirmacion": res_tu.get("url_confirmacion") or "",
+            "detalle": res_tu.get("motivo_imposible") or err_tu or res_tu.get("motivo_pausa") or "",
+            "correo_destino": res_tu.get("correo_destino") or "",
+            "asunto_correo": res_tu.get("asunto_correo") or "",
+            "cuerpo_correo": res_tu.get("cuerpo_correo") or "",
+            "ruta_pdf_cv": res_tu.get("ruta_pdf_cv") or "",
+            "correo_preview": res_tu.get("correo_preview"),
+            "capturas": capturas_tu,
+        }
+        reporte["resultado_postulacion"] = res_post_tu
+        _persistir_resultado_postulacion_bd(
+            uid=uid,
+            elegida=elegida_tu,
+            res_post=res_post_tu,
+            reporte=reporte,
+            email_objetivo=email_objetivo,
+            nombre_portal="Tu Empleo RD",
+            id_oferta_fallback=id_oferta,
+            url_fallback=url_vacante or "",
+            puesto_fallback=puesto or "",
+            empresa_fallback=empresa or "",
+            enviar=enviar,
+        )
+        return reporte
+
+    if plat_resuelta == "aldaba":
+        from aldaba_automation import aplicar_vacante_aldaba
+
+        ruta_al = json_vacantes or ALDABA_VACANTES_JSON
+        elegida_al = None
+        if solicitada_explicita:
+            m_al = resolver_vacante_desde_json(
+                ruta_json=ruta_al,
+                id_oferta=id_oferta,
+                url_vacante=url_vacante,
+                puesto=puesto,
+                empresa=empresa,
+                plataforma="aldaba",
+            )
+            if m_al:
+                desc_al = m_al.get("descripcion") or m_al.get("requisitos") or ""
+                if isinstance(desc_al, list):
+                    desc_al = "\n".join(str(x) for x in desc_al)
+                if desc_al:
+                    cv = pru.cargar_perfil_cv(
+                        email_objetivo,
+                        usuario_id=uid,
+                        usuario_doc=usuario_doc,
+                        puesto_objetivo=m_al.get("puesto") or puesto or busqueda,
+                        descripcion_objetivo=desc_al,
+                        cv_id=cv_id,
+                    )
+                elegida_al = {
+                    "id": str(m_al.get("id_oferta") or _extraer_id_oferta_url(m_al.get("url_oferta")) or id_oferta or ""),
+                    "puesto": m_al.get("puesto") or puesto or "",
+                    "empresa": m_al.get("empresa") or empresa or "",
+                    "href": m_al.get("url_oferta") or url_vacante or ALDABA_BASE,
+                    "url_oferta": m_al.get("url_oferta") or url_vacante or "",
+                    "url_postular": (m_al.get("detalles") or {}).get("url_postular_portal") or m_al.get("url_postular") or "",
+                    "origen": "vacantes_aldaba.json",
+                }
+                reporte["vacantes_encontradas"] = 1
+        elif os.path.exists(ruta_al):
+            vacantes_al = cargar_vacantes_json(ruta_al)
+            if vacantes_al:
+                excl_al = set(str(x) for x in (excluir_ids or []) if str(x).strip())
+                total_al, elegida_al = elegir_vacante_desde_json_ia(
+                    vacantes_al, cv, busqueda=busqueda, ids_excluidos=excl_al, origen=os.path.basename(ruta_al)
+                )
+                reporte["vacantes_encontradas"] = total_al
+
+        if not elegida_al:
+            elegida_al = {
+                "id": str(_extraer_id_oferta_url(url_vacante) or id_oferta or ""),
+                "puesto": puesto or "",
+                "empresa": empresa or "",
+                "href": url_vacante or ALDABA_BASE,
+                "url_oferta": url_vacante or "",
+                "url_postular": "",
+                "origen": "solicitud_directa" if solicitada_explicita else "sin_catalogo",
+            }
+
+        reporte["vacante_elegida"] = elegida_al
+        res_al = await aplicar_vacante_aldaba(
+            usuario_id=uid,
+            email=email_objetivo,
+            id_oferta=elegida_al.get("id") or None,
+            url_vacante=elegida_al.get("url_oferta") or url_vacante,
+            puesto_objetivo=elegida_al.get("puesto") or puesto,
+            empresa_objetivo=elegida_al.get("empresa") or empresa,
+            enviar=enviar,
+            headless=headless,
+            perfil_cv=cv,
+            cv_id=cv_id,
+            usuario_doc=usuario_doc,
+        )
+        reporte["estado_cuenta_plataforma"] = res_al.get("auth") or {}
+        capturas_al = res_al.get("capturas") or []
+        reporte["capturas"].extend(capturas_al)
+
+        err_al = " | ".join(str(x) for x in (res_al.get("errores") or []) if str(x).strip())
+        if res_al.get("no_cumple_requisitos") or res_al.get("estado") == "no_cumple_requisitos":
+            reporte["estado"] = "no_cumple_requisitos"
+            reporte["no_cumple_requisitos"] = True
+            reporte["requisitos_faltantes"] = res_al.get("requisitos_faltantes") or []
+            reporte["detalle"] = err_al or res_al.get("motivo_imposible") or "Tu currículum actual no cumple un requisito de la vacante en Aldaba."
+            return reporte
+        if res_al.get("estado") == "perfil_plataforma_pendiente":
+            reporte["estado"] = "perfil_plataforma_pendiente"
+            reporte["faltantes"] = res_al.get("faltantes") or ["tipo_documento", "numero_documento", "nacionalidad"]
+            reporte["detalle"] = err_al or "Faltan datos requeridos para completar tu perfil en Aldaba."
+            return reporte
+        if res_al.get("estado") in ("captcha_registro_requerido", "pendiente_validacion_correo", "cuenta_existente_requiere_clave", "perfil_en_uso"):
+            reporte["estado"] = res_al["estado"]
+            reporte["detalle"] = err_al or "Aldaba requiere completar la verificación manual (PIN o código visual) en Chrome."
+            return reporte
+
+        res_post_al = {
+            "vacante_url": res_al.get("vacante_url") or elegida_al.get("url_oferta") or "",
+            "titulo": res_al.get("titulo") or elegida_al.get("puesto") or "",
+            "enviado": bool(res_al.get("enviado")),
+            "ya_postulada": bool(res_al.get("ya_postulada")),
+            "imposible": bool(res_al.get("imposible")),
+            "no_existe": bool(res_al.get("no_existe")),
+            "fallo": bool(err_al and not res_al.get("enviado") and not res_al.get("ya_postulada") and not res_al.get("imposible")),
+            "modo": res_al.get("modo") or ("enviado" if res_al.get("enviado") else "pre_envio"),
+            "motivo_pausa": res_al.get("motivo_pausa") or "",
+            "url_confirmacion": res_al.get("url_confirmacion") or "",
+            "detalle": res_al.get("motivo_imposible") or err_al or res_al.get("motivo_pausa") or "",
+            "preguntas_filtro": res_al.get("preguntas_filtro") or {},
+            "pasos_extra_aplicacion": res_al.get("pasos_extra_aplicacion") or [],
+            "solicitud_revisable": bool(res_al.get("solicitud_revisable")),
+            "advertencia_requisitos": res_al.get("advertencia_requisitos") or "",
+            "capturas": capturas_al,
+        }
+        reporte["resultado_postulacion"] = res_post_al
+        _persistir_resultado_postulacion_bd(
+            uid=uid,
+            elegida=elegida_al,
+            res_post=res_post_al,
+            reporte=reporte,
+            email_objetivo=email_objetivo,
+            nombre_portal="Aldaba",
+            id_oferta_fallback=id_oferta,
+            url_fallback=url_vacante or "",
+            puesto_fallback=puesto or "",
+            empresa_fallback=empresa or "",
+            enviar=enviar,
+        )
+        return reporte
+
+    pdf_filename = "cv_app_principal.pdf" if uid == "default_user" else f"cv_app_{pru._slug_seguro(uid)}_{os.getpid()}.pdf"
     pdf_cv_path = os.path.join(SCREENSHOTS_DIR, pdf_filename)
     ruta_json = json_vacantes or DEFAULT_VACANTES_JSON
 
@@ -2102,7 +2743,7 @@ async def ejecutar_aplicacion_vacantes(
     )
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=headless)
+        browser = await pru.lanzar_chromium_seguro(p, headless=headless)
         ctx_kwargs: Dict[str, Any] = {"viewport": {"width": 1280, "height": 900}}
         if cargar_storage_inicial:
             ctx_kwargs["storage_state"] = storage_state_path
@@ -2254,7 +2895,7 @@ async def ejecutar_aplicacion_vacantes(
                     return reporte
 
                 total_json, elegida = elegir_vacante_desde_json_ia(
-                    vacantes_json, cv, busqueda=busqueda, ids_excluidos=ya_postuladas
+                    vacantes_json, cv, busqueda=busqueda, ids_excluidos=ya_postuladas, origen=os.path.basename(ruta_json)
                 )
                 reporte["vacantes_encontradas"] = total_json
 
@@ -2318,7 +2959,7 @@ def main():
     parser.add_argument("--usuario-id", default="default_user", help="ID del usuario autenticado en MongoDB.")
     parser.add_argument("--correo-vacantes", default=None, help="Correo dedicado para vacantes provisto por el usuario.")
     parser.add_argument("--cv-id", default=None, help="ID del currículum específico a usar (o 'automatico').")
-    parser.add_argument("--plataforma", default="auto", choices=["auto", "trabajosdiarios", "empleateya"], help="Portal objetivo.")
+    parser.add_argument("--plataforma", default="auto", choices=["auto", "trabajosdiarios", "empleateya", "chiripas", "computrabajo", "aldaba", "tuempleord"], help="Portal objetivo.")
     parser.add_argument("--busqueda", help="Palabra clave para buscar/filtrar vacantes.")
     parser.add_argument("--url-vacante", help="URL directa de una vacante específica.")
     parser.add_argument("--id-oferta", help="ID de oferta en backend/Scrap/vacantes_trabajosdiarios.json o vacantes_empleateya.json.")

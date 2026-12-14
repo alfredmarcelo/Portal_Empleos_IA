@@ -5,7 +5,24 @@ import { MdArrowBackIosNew } from "react-icons/md";
 import Map from "./Components/Map.jsx";
 import { useTheme } from "./ThemeContext";
 import Llm_chat from "./Llm_chat";
-import { postToBackend, postChatPrompt, obtenerCurriculumsUsuario } from "./chatTransport";
+import {
+  postToBackend,
+  postChatPrompt,
+  obtenerCurriculumsUsuario,
+  obtenerCuotaChatUsuario,
+  clasificarEntradaBuscador
+} from "./chatTransport";
+import {
+  esVacanteNoExiste,
+  guardarEstadoEjecucionAuto,
+  listarEjecucionesAutoUsuario,
+  obtenerEstadoNoExisteVacante,
+  sincronizarTrabajosActivosUsuario,
+  useVacantesEstadoSync,
+} from "./vacantesEstadoCache";
+import ChatAutoApplyCard, { useLoteAutoChatPolling } from "./Components/ChatAutoApplyCard.jsx";
+import ChatVacanteStatusCard from "./Components/ChatVacanteStatusCard.jsx";
+import ChatSearchResultsCard from "./Components/ChatSearchResultsCard.jsx";
 import { useAuth } from "./AuthContext";
 import LoadIndicator from "./Components/LoadIndicator.jsx";
 import Markdown from 'react-markdown'
@@ -18,14 +35,11 @@ import doodleImage3 from "../assets/imagen3.jpg";
 import { VscSend } from "react-icons/vsc";
 import { TiDocumentText } from "react-icons/ti";
 import { useState, useRef, useEffect } from "react";
-import { FiLoader } from "react-icons/fi";
+import { FiArrowLeft, FiLoader, FiLock } from "react-icons/fi";
 import { HiOutlineX } from "react-icons/hi";
+import { SiRobotframework } from "react-icons/si";
 import {
-  normalizarSueldo,
-  normalizarEmpresa,
-  normalizarUbicacion,
-  normalizarHorario,
-  normalizarTelefono
+  normalizarVacantesBackend
 } from "./Components/normalizadorFormatos.js";
 
 // Estados de la aplicación
@@ -33,7 +47,8 @@ const SCREEN_STATES = {
   INPUT: "input",           // Pantalla inicial de búsqueda
   LOADING: "loading",       // Cargando resultados
   NO_RESULTS: "no_results", // Sin resultados
-  RESULTS: "results"        // Mostrando resultados
+  RESULTS: "results",       // Mostrando resultados
+  ASSISTANT: "assistant"    // Asistente Virtual dedicado
 };
 
 const SCREEN_STATES2 = {
@@ -42,20 +57,47 @@ const SCREEN_STATES2 = {
   OFERTA: "oferta"
 }
 
+function leerEstadoChatPersistido(uid) {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(`autoempleo_chat_state_${uid || "anon"}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const conv = Array.isArray(parsed.conversation)
+      ? parsed.conversation.map((m) => (m && typeof m === "object" ? { ...m, isNew: false } : m)).filter(Boolean)
+      : [];
+    const hist = Array.isArray(parsed.chatHistory) ? parsed.chatHistory : [];
+    const lotes = parsed.lotesAutoChat && typeof parsed.lotesAutoChat === "object" ? parsed.lotesAutoChat : {};
+    return { conversation: conv, chatHistory: hist, lotesAutoChat: lotes };
+  } catch {
+    return null;
+  }
+}
+
 export default function Main() {
   const { mode } = useTheme();
   const { usuario, estaAutenticado } = useAuth();
   const usuarioId = usuario?.usuario_id || "";
 
-  const [conversation, setConversation] = useState([]);
+  const estadoChatInicial = React.useMemo(() => leerEstadoChatPersistido(usuarioId), []);
+  const [conversation, setConversation] = useState(() => estadoChatInicial?.conversation || []);
   const [humantext, setHumantext] = useState("");
   const [IA_chat_status, setIA_chat_status] = useState(false);
   const [iaStatusMessage, setIaStatusMessage] = useState("");
-  const [chatHistory, setChatHistory] = useState([]);
+  const [chatHistory, setChatHistory] = useState(() => estadoChatInicial?.chatHistory || []);
   const [curriculumsUsuario, setCurriculumsUsuario] = useState([]);
   const [cvSeleccionado, setCvSeleccionado] = useState("automatico");
+  const [lotesAutoChat, setLotesAutoChat] = useState(() => estadoChatInicial?.lotesAutoChat || {});
+  const [cuotaChatBase, setCuotaChatBase] = useState(null);
   const iaTextContainerRef = useRef(null);
   const isSubmittingRef = useRef(false);
+  const chatHydratedUidRef = useRef(usuarioId || "anon");
+  const hasRealResultsRef = useRef(false);
+  const ultimaBusquedaRealRef = useRef("");
+  const syncVersion = useVacantesEstadoSync(usuarioId);
+
+  useLoteAutoChatPolling(lotesAutoChat, setLotesAutoChat, usuarioId);
 
   const setClick_handle = () => {
     const prompt = humantext.trim();
@@ -72,15 +114,99 @@ export default function Main() {
     }
   };
 
-  const handleFetch = async (mensajeUsuario) => {
+  const aplicarVacantesDeBusquedaChat = (vacantesPanel, meta = {}, textoResumen = "") => {
+    const lista = normalizarVacantesBackend(
+      vacantesPanel,
+      (v) => !v.payload.no_existe && !esVacanteNoExiste(usuario, v, syncVersion)
+    );
+    if (lista.length === 0) return [];
+
+    // Conservar el estado de conversación actual sin resetear el chat al actualizar la lista
+    setConversation((prev) =>
+      prev.some((m) => m?.isNew)
+        ? prev.map((m) => (m?.isNew ? { ...m, isNew: false } : m))
+        : prev
+    );
+    hasRealResultsRef.current = true;
+    if (meta?.query) {
+      ultimaBusquedaRealRef.current = meta.query;
+      setInputText(meta.query);
+    }
+    setOfertas({
+      IA_text: textoResumen || `Resultados encontrados para "${meta?.query || "tu búsqueda"}"`,
+      Vacantes: lista
+    });
+    setOfertaSeleccionada(lista[0]);
+    setHasSearched(true);
+    setScreenState(SCREEN_STATES.RESULTS);
+    setVerPagina(SCREEN_STATES2.OFERTA);
+    setMobileResultsView("list");
+    return lista;
+  };
+
+  const seleccionarVacanteDesdeChat = (vacObj, searchAct = null, respuestaTxt = "") => {
+    if (!vacObj) return;
+    let vacFinal = null;
+
+    if (Array.isArray(searchAct?.vacantes_panel) && searchAct.vacantes_panel.length > 0) {
+      const listaNorm = aplicarVacantesDeBusquedaChat(searchAct.vacantes_panel, searchAct, respuestaTxt);
+      vacFinal =
+        listaNorm.find(
+          (v) =>
+            (vacObj?.id != null && String(v?.id) === String(vacObj.id)) ||
+            (vacObj?.vacante_id != null && String(v?.id) === String(vacObj.vacante_id)) ||
+            ((vacObj?.payload?.URL || vacObj?.url || vacObj?.URL) &&
+              v?.payload?.URL === (vacObj?.payload?.URL || vacObj?.url || vacObj?.URL))
+        ) || listaNorm[0];
+    }
+
+    if (!vacFinal) {
+      const [normVac] = normalizarVacantesBackend([vacObj], () => true);
+      vacFinal = normVac || vacObj;
+      const teniaResultados = hasRealResultsRef.current;
+      hasRealResultsRef.current = true;
+      setOfertas((prev) => {
+        const prevList = teniaResultados && Array.isArray(prev?.Vacantes) ? prev.Vacantes : [];
+        const yaExiste = prevList.some(
+          (v) =>
+            (vacFinal?.id != null && String(v?.id) === String(vacFinal.id)) ||
+            (vacFinal?.payload?.URL && v?.payload?.URL === vacFinal.payload.URL)
+        );
+        const nextList = yaExiste ? prevList : [vacFinal, ...prevList];
+        return {
+          IA_text:
+            teniaResultados && prev?.IA_text
+              ? prev.IA_text
+              : (respuestaTxt || "Vacante seleccionada desde el Asistente Virtual"),
+          Vacantes: nextList
+        };
+      });
+    }
+
+    setOfertaSeleccionada(vacFinal);
+    setremovercontexto(vacFinal);
+    setHasSearched(true);
+    setScreenState(SCREEN_STATES.RESULTS);
+    setVerPagina(SCREEN_STATES2.OFERTA);
+    setMobileResultsView("detail");
+    setMobileChatOpen(false);
+  };
+
+  const handleFetch = async (mensajeUsuario, opcionesAuto = null) => {
     const promptToSend = mensajeUsuario || humantext.trim();
     if (!promptToSend || isSubmittingRef.current) return;
+
+    const { sinContextoVacanteActual = false, ...opcionesChatBackend } = opcionesAuto || {};
+    const usarContextoVacante = hasRealResultsRef.current && !sinContextoVacanteActual;
 
     isSubmittingRef.current = true;
     setIA_chat_status(true);
 
-    // Contexto específico de la vacante seleccionada si no ha sido removida
-    const vacanteActiva = removercontexto ? (removercontexto?.payload ? removercontexto : ofertaSeleccionada) : null;
+    // Contexto específico de la vacante seleccionada solo si ya hubo resultados reales
+    const vacanteActiva =
+      usarContextoVacante && removercontexto
+        ? (removercontexto?.payload ? removercontexto : ofertaSeleccionada)
+        : null;
     let contextoVacanteSeleccionada = "";
 
     if (vacanteActiva) {
@@ -103,11 +229,13 @@ Vacante específica actualmente seleccionada por el usuario para consultar:
     }
 
     // Contexto resumido de las vacantes actuales
-    const contextoVacantes = ofertas?.Vacantes?.slice(0, 5).map(v => {
-      const p = v.payload || v;
-      const tel = p.Telefono || p.Numero_Telefono || p.telefono || p.numero_telefono || "No especificado";
-      return `- ${p.Puesto || p.puesto} en ${p.Nombre_Empresa || p.empresa || "Confidencial"} (${p.Modalidad || "Presencial"}, ${p.Ubicacion || "RD"}, Sueldo: ${p.Sueldo || "A convenir"}, Tel: ${tel})`;
-    }).join("\n") || "";
+    const contextoVacantes = usarContextoVacante
+      ? ofertas?.Vacantes?.slice(0, 5).map(v => {
+        const p = v.payload || v;
+        const tel = p.Telefono || p.Numero_Telefono || p.telefono || p.numero_telefono || "No especificado";
+        return `- ${p.Puesto || p.puesto} en ${p.Nombre_Empresa || p.empresa || "Confidencial"} (${p.Modalidad || "Presencial"}, ${p.Ubicacion || "RD"}, Sueldo: ${p.Sueldo || "A convenir"}, Tel: ${tel})`;
+      }).join("\n") || ""
+      : "";
 
     const systemPrompt = `Eres un asistente inteligente de búsqueda de empleo en República Dominicana integrado en la plataforma.
 ${contextoVacanteSeleccionada ? `${contextoVacanteSeleccionada}\nPrioriza responder considerando los detalles de la vacante seleccionada arriba.` : "El usuario no tiene una vacante individual seleccionada actualmente."}
@@ -128,13 +256,25 @@ Instrucciones:
       { role: "user", content: promptToSend }
     ];
 
-    // Agregar la burbuja del usuario a la conversación
-    setConversation(prev => [
-      ...prev,
-      { role: "user", content: promptToSend }
-    ]);
+    // Agregar la burbuja del usuario a la conversación y desactivar botones de preguntas previas
+    setConversation(prev => {
+      const basePrev =
+        prev.length === 0 && usarContextoVacante && ofertas?.IA_text
+          ? [{ role: "assistant", content: ofertas.IA_text, isNew: false }]
+          : prev;
+      return [
+        ...basePrev.map((m) => {
+          let updated = m?.isNew ? { ...m, isNew: false } : m;
+          if (updated?.autoApplyAction?.tipo === "preguntar_alcance_cv" && !updated.autoApplyAction.respondido) {
+            updated = { ...updated, autoApplyAction: { ...updated.autoApplyAction, respondido: true } };
+          }
+          return updated;
+        }),
+        { role: "user", content: promptToSend }
+      ];
+    });
 
-    setIaStatusMessage("Buscando...");
+    setIaStatusMessage(Object.keys(opcionesChatBackend).length > 0 ? "Planificando y automatizando vacantes..." : "Buscando...");
     try {
       const data = await postChatPrompt({
         ususario_respuesta: promptToSend,
@@ -144,6 +284,7 @@ Instrucciones:
         vacante: vacanteActiva ? (vacanteActiva.payload || vacanteActiva) : null,
         usuario_id: usuarioId || undefined,
         cv_id: cvSeleccionado || "automatico",
+        ...opcionesChatBackend,
         system_prompt: systemPrompt,
         messages: [
           { role: "system", content: systemPrompt },
@@ -152,6 +293,69 @@ Instrucciones:
       }, setIaStatusMessage);
 
       const respuesta = data?.message?.content || data?.response || data?.output || data?.IA_text || "No se obtuvo respuesta del modelo.";
+      const autoApplyAction = data?.auto_apply_action || null;
+      if (data?.auto_quota) {
+        setCuotaChatBase(data.auto_quota);
+      }
+      const searchActionRaw = data?.search_action || null;
+      let searchAction = null;
+
+      if (searchActionRaw?.tipo === "resultados_busqueda" && Array.isArray(searchActionRaw.vacantes_panel)) {
+        const listaNormalizada = aplicarVacantesDeBusquedaChat(
+          searchActionRaw.vacantes_panel,
+          searchActionRaw,
+          respuesta
+        );
+        if (listaNormalizada.length > 0) {
+          searchAction = {
+            ...searchActionRaw,
+            vacantes_panel: listaNormalizada
+          };
+        }
+      }
+
+      if (autoApplyAction?.tipo === "lote_iniciado" && Array.isArray(autoApplyAction.jobs)) {
+        const fechaHoyLote = new Date().toLocaleDateString("en-CA", { timeZone: "America/Santo_Domingo" });
+        setLotesAutoChat((prev) => {
+          const next = { ...prev };
+          for (const j of autoApplyAction.jobs) {
+            if (!j?.job_id) continue;
+            next[j.job_id] = { ...j, _fecha_local: fechaHoyLote };
+            guardarEstadoEjecucionAuto(
+              usuarioId,
+              {
+                idOferta: j.id_oferta,
+                urlOferta: j.url_oferta,
+                urlPostular: j.url_postular || "",
+                puesto: j.puesto,
+                empresa: j.empresa,
+                portal: j.nombre_portal
+              },
+              {
+                estadoAuto: "running",
+                jobId: j.job_id,
+                vacante_key: j.vacante_key || "",
+                mensajeAuto: j.etapa || "En cola..."
+              }
+            );
+          }
+          return next;
+        });
+        if (usuarioId) {
+          sincronizarTrabajosActivosUsuario(usuarioId);
+        }
+        if (!hasRealResultsRef.current) {
+          const vacantesDeLote = normalizarVacantesBackend(
+            autoApplyAction.jobs.map((j) => j?.vacante_obj).filter(Boolean),
+            (v) => !v.payload.no_existe && !esVacanteNoExiste(usuario, v, syncVersion)
+          );
+          if (vacantesDeLote.length > 0) {
+            hasRealResultsRef.current = true;
+            setOfertas({ IA_text: respuesta, Vacantes: vacantesDeLote });
+            setOfertaSeleccionada(vacantesDeLote[0]);
+          }
+        }
+      }
 
       setChatHistory([
         ...nuevosMensajes,
@@ -161,7 +365,7 @@ Instrucciones:
       // Agregar la burbuja de la IA con la animación activada (isNew: true)
       setConversation(prev => [
         ...prev,
-        { role: "assistant", content: respuesta, isNew: true }
+        { role: "assistant", content: respuesta, isNew: true, autoApplyAction, searchAction }
       ]);
     } catch (error) {
       console.error("Error al conectar con Ollama:", error);
@@ -446,14 +650,127 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
   const [ofertaSeleccionada, setOfertaSeleccionada] = React.useState(mockVacantes[0]);
   const [IA_text, setIA_text] = React.useState(null);
   const [removercontexto, setremovercontexto] = React.useState(ofertaSeleccionada);
+  const [mobileResultsView, setMobileResultsView] = React.useState("list");
+  const [mobileChatOpen, setMobileChatOpen] = React.useState(false);
+  const [assistantPromptReq, setAssistantPromptReq] = React.useState(null);
 
-  // Sincronizar el texto inicial de la IA con las ofertas
+  // Cerrar overlay móvil automáticamente si el viewport vuelve a escritorio
   useEffect(() => {
-    if (ofertas?.IA_text) {
-      setConversation([{ role: "assistant", content: ofertas.IA_text }]);
-      setChatHistory([]);
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(max-width: 820px)");
+    const onChange = (e) => {
+      if (!e.matches) {
+        setMobileChatOpen(false);
+      }
+    };
+    if (mq.addEventListener) {
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
     }
-  }, [ofertas]);
+    mq.addListener(onChange);
+    return () => mq.removeListener(onChange);
+  }, []);
+
+  // Hidratar y persistir estado del chat por usuario sin reiniciarlo al buscar nuevas vacantes
+  useEffect(() => {
+    const uidKey = usuarioId || "anon";
+    if (chatHydratedUidRef.current !== uidKey) {
+      chatHydratedUidRef.current = uidKey;
+      const guardado = leerEstadoChatPersistido(uidKey);
+      if (guardado && (guardado.conversation.length > 0 || Object.keys(guardado.lotesAutoChat).length > 0)) {
+        setConversation(guardado.conversation);
+        setChatHistory(guardado.chatHistory);
+        setLotesAutoChat(guardado.lotesAutoChat);
+      }
+    }
+  }, [usuarioId]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const uidKey = usuarioId || "anon";
+      const convPersist = conversation.map((m) => (m && typeof m === "object" ? { ...m, isNew: false } : m));
+      window.sessionStorage.setItem(
+        `autoempleo_chat_state_${uidKey}`,
+        JSON.stringify({
+          conversation: convPersist,
+          chatHistory: chatHistory.slice(-12),
+          lotesAutoChat
+        })
+      );
+    } catch {
+      // Ignorar si sessionStorage no está disponible
+    }
+  }, [conversation, chatHistory, lotesAutoChat, usuarioId]);
+
+  const totalDoneLoteChat = Object.values(lotesAutoChat || {}).filter((j) => j?.status === "done").length;
+
+  useEffect(() => {
+    let activo = true;
+    if (!estaAutenticado || !usuarioId) {
+      setCuotaChatBase(null);
+      return;
+    }
+    obtenerCuotaChatUsuario(usuarioId)
+      .then((res) => {
+        if (activo && res?.ok) {
+          setCuotaChatBase(res);
+        }
+      })
+      .catch(() => { });
+    return () => {
+      activo = false;
+    };
+  }, [estaAutenticado, usuarioId, totalDoneLoteChat]);
+
+  const fechaHoyChat = new Date().toLocaleDateString("en-CA", { timeZone: "America/Santo_Domingo" });
+  const limiteChatInfo = React.useMemo(() => {
+    const limite = Number(cuotaChatBase?.limite || 5);
+    const mapaPorJob = {};
+
+    for (const item of cuotaChatBase?.items || []) {
+      if (!item?.job_id) continue;
+      mapaPorJob[String(item.job_id)] = {
+        status: item.status || "running",
+        ok: item.ok,
+      };
+    }
+
+    for (const j of Object.values(lotesAutoChat || {})) {
+      if (!j?.job_id) continue;
+      const jId = String(j.job_id);
+      const esDeHoy = !j._fecha_local || j._fecha_local === fechaHoyChat;
+      if (!esDeHoy && !mapaPorJob[jId]) continue;
+      mapaPorJob[jId] = {
+        status: j.status || "queued",
+        ok: j.ok,
+      };
+    }
+
+    let exitosas = 0;
+    let enCurso = 0;
+    let errores = 0;
+    for (const entry of Object.values(mapaPorJob)) {
+      if (entry.status === "done") {
+        if (entry.ok === true) exitosas += 1;
+        else errores += 1;
+      } else {
+        enCurso += 1;
+      }
+    }
+
+    const usadasReal = exitosas + enCurso;
+    const usadas = Math.min(limite, usadasReal);
+    const restantes = Math.max(0, limite - usadasReal);
+    return { limite, usadas, usadasReal, exitosas, enCurso, errores, restantes };
+  }, [cuotaChatBase, lotesAutoChat, fechaHoyChat]);
+
+  // Inicializar mensaje de bienvenida del chat SOLO una vez en la primera búsqueda cuando está vacío
+  useEffect(() => {
+    if (hasSearched && ofertas?.IA_text && conversation.length === 0) {
+      setConversation([{ role: "assistant", content: ofertas.IA_text, isNew: false }]);
+    }
+  }, [hasSearched, ofertas, conversation.length]);
 
   // Sincronizar el contexto del chat cuando se selecciona una nueva oferta
   useEffect(() => {
@@ -462,12 +779,13 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
     }
   }, [ofertaSeleccionada]);
 
-  // Auto-scroll del contenedor de texto cuando hay respuestas nuevas
+  // Auto-scroll del contenedor de texto cuando hay respuestas nuevas o al volver a resultados con chat activo
   useEffect(() => {
-    if (iaTextContainerRef.current) {
+    if (!iaTextContainerRef.current) return;
+    if (conversation.length > 1 || Object.keys(lotesAutoChat || {}).length > 0 || IA_chat_status) {
       iaTextContainerRef.current.scrollTop = iaTextContainerRef.current.scrollHeight;
     }
-  }, [conversation, IA_chat_status]);
+  }, [conversation, IA_chat_status, screenState, lotesAutoChat]);
 
   // Cargar lista de currículums del usuario autenticado para el selector del chat
   useEffect(() => {
@@ -508,25 +826,50 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
   // Escuchar evento del logo para regresar suavemente al estado inicial
   React.useEffect(() => {
     const handleReset = () => {
+      hasRealResultsRef.current = false;
+      ultimaBusquedaRealRef.current = "";
+      setAssistantPromptReq(null);
       setHasSearched(false);
       setIsSearching(false);
       setScreenState(SCREEN_STATES.INPUT);
       setInputText("");
+      setMobileResultsView("list");
+      setMobileChatOpen(false);
     };
     window.addEventListener("reset-home-search", handleReset);
     return () => window.removeEventListener("reset-home-search", handleReset);
   }, []);
 
-  // Handler para iniciar búsqueda y activar animación de subida
+  // Handler para iniciar búsqueda o abrir el Asistente Virtual si es una petición específica para el chat
   const handleSearch = (customQuery) => {
-    const query = typeof customQuery === "string" ? customQuery : inputText;
-    if (typeof customQuery === "string") {
+    const esTarjetaRapida = typeof customQuery === "string";
+    const query = (esTarjetaRapida ? customQuery : inputText).trim();
+    if (esTarjetaRapida) {
       setInputText(customQuery);
     }
+
+    if (!esTarjetaRapida && query && clasificarEntradaBuscador(query) === "chat_ia") {
+      setIsSearching(false);
+      setHasSearched(hasRealResultsRef.current);
+      setMobileChatOpen(false);
+      setInputText(ultimaBusquedaRealRef.current || "");
+      setAssistantPromptReq({ id: Date.now(), prompt: query });
+      setScreenState(SCREEN_STATES.ASSISTANT);
+      return;
+    }
+
+    // Evitar que mensajes anteriores vuelvan a animarse si se recambia de pantalla, sin borrar la conversación
+    setConversation((prev) =>
+      prev.some((m) => m?.isNew)
+        ? prev.map((m) => (m?.isNew ? { ...m, isNew: false } : m))
+        : prev
+    );
     // Activar inmediatamente el desplazamiento hacia arriba y estado de carga
     setHasSearched(true);
     setIsSearching(true);
     setScreenState(SCREEN_STATES.LOADING);
+    setMobileResultsView("list");
+    setMobileChatOpen(false);
     fetchResultados(query);
   };
 
@@ -573,53 +916,25 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
         return;
       }
 
-      // Normalizar estructura de cada vacante para asegurar compatibilidad con Map y Vacantes_screen
-      const vacantesFormateadas = vacantesRaw.map((v, index) => {
-        const p = v.payload || v;
-        const puestoNorm = p.Puesto || p.puesto || "Puesto no especificado";
-        const sueldoNorm = normalizarSueldo(p.Sueldo_Texto || p.Sueldo, p.sueldo);
-        const empresaNorm = normalizarEmpresa(p.Nombre_Empresa || p.nombre_empresa || p.Empresa, puestoNorm);
-        const ubicacionNorm = normalizarUbicacion(p.Ubicacion || p.ubicacion || p.Direccion);
-        const horarioNorm = normalizarHorario(p.Horario || p.horario);
-        const telefonoNorm = normalizarTelefono(p.Telefono || p.Numero_Telefono || p.telefono || p.numero_telefono);
+      // Normalizar y excluir cualquier vacante detectada como cerrada o inexistente
+      const vacantesFormateadas = normalizarVacantesBackend(
+        vacantesRaw,
+        (v) => !v.payload.no_existe && !esVacanteNoExiste(usuario, v, syncVersion)
+      );
 
-        return {
-          id: v.id || p.id_oferta || index + 1,
-          payload: {
-            id_oferta: p.id_oferta || v.id || "",
-            Puesto: puestoNorm,
-            Modalidad: p.Modalidad || p.modalidad || "Presencial",
-            Sueldo: sueldoNorm,
-            Sueldo_Texto: sueldoNorm,
-            Horario: horarioNorm,
-            Ubicacion: ubicacionNorm,
-            Descripcion: p.Descripcion || p.descripcion || "",
-            Beneficios: Array.isArray(p.Beneficios) ? p.Beneficios : (Array.isArray(p.beneficios) ? p.beneficios : ["Beneficios de ley"]),
-            Requisitos: p.Requisitos || p.requisitos || (Array.isArray(p.detalles?.requisitos_educativos) ? p.detalles.requisitos_educativos : (p.detalles?.requisitos_educativos ? [p.detalles.requisitos_educativos] : null)),
-            Direccion: p.Direccion || p.direccion || ubicacionNorm,
-            Nombre_Empresa: empresaNorm,
-            Telefono: telefonoNorm,
-            Numero_Telefono: telefonoNorm,
-            Email: p.Email || p.email || "No especificado",
-            URL: p.URL || p.url_oferta || p.url || "",
-            url_oferta: p.url_oferta || p.URL || p.url || "",
-            url_postular: p.url_postular || "",
-            disponible_automatizacion: typeof p.disponible_automatizacion === "boolean" ? p.disponible_automatizacion : undefined,
-            requiere_cedula: typeof p.requiere_cedula === "boolean" ? p.requiere_cedula : undefined,
-            latitud: p.latitud ?? p.lat ?? null,
-            longitud: p.longitud ?? p.lng ?? p.lon ?? null,
-            ubicacion_exacta: typeof p.ubicacion_exacta === "boolean" ? p.ubicacion_exacta : undefined,
-            sector: p.sector || null,
-            fecha_publicacion: p.fecha_publicacion || p.fecha || p.Fecha || "Reciente"
-          }
-        };
-      });
+      if (vacantesFormateadas.length === 0) {
+        setScreenState(SCREEN_STATES.NO_RESULTS);
+        setIsSearching(false);
+        return;
+      }
 
       const nuevaRespuesta = {
         IA_text: payloadDatos.IA_text || `### Resultados de la Búsqueda 🎯\n\nHemos identificado **${vacantesFormateadas.length} vacantes** disponibles para tu búsqueda de **${query}**.\n\n💡 *Selecciona cualquier vacante en la lista para ver la ubicación en el mapa, cálculo de distancia, sueldo y aplicar.*`,
         Vacantes: vacantesFormateadas
       };
 
+      hasRealResultsRef.current = true;
+      ultimaBusquedaRealRef.current = query;
       setOfertas(nuevaRespuesta);
       setOfertaSeleccionada(vacantesFormateadas[0]);
       setScreenState(SCREEN_STATES.RESULTS);
@@ -648,7 +963,24 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
             )}
           </div>
         );
-      case SCREEN_STATES2.PAGINA:
+      case SCREEN_STATES2.PAGINA: {
+        const estadoInexPag = ofertaSeleccionada && esVacanteNoExiste(usuario, ofertaSeleccionada, syncVersion)
+          ? obtenerEstadoNoExisteVacante(usuario, ofertaSeleccionada, syncVersion)
+          : null;
+        if (estadoInexPag) {
+          return (
+            <div id="Job-Search-Frame2" className="Vacantes-Page-Blocked">
+              <div className="Mapa-Sin-Ubicacion-Icon-Wrap">
+                <FiLock size={26} />
+              </div>
+              <h3 className="Mapa-Sin-Ubicacion-Titulo">Vacante bloqueada: ya no existe</h3>
+              <p className="Mapa-Sin-Ubicacion-Texto">
+                {estadoInexPag.mensaje || "Esta oferta cerró, expiró o fue eliminada en el portal externo."}
+              </p>
+              <span className="Mapa-Sin-Ubicacion-Badge">Enlace bloqueado</span>
+            </div>
+          );
+        }
         return (
           <iframe
             id="Job-Search-Frame2"
@@ -657,13 +989,14 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
             title="Job Search"
           ></iframe>
         );
+      }
       case SCREEN_STATES2.MAPA:
         return <Apple_map ofertaSeleccionada={ofertaSeleccionada} />;
     }
   };
 
   const renderContent = () => {
-    if (screenState === SCREEN_STATES.NO_RESULTS) {
+    if (screenState === SCREEN_STATES.NO_RESULTS || screenState === SCREEN_STATES.ASSISTANT) {
       return (
         <Llm_chat
           SCREEN_STATES={SCREEN_STATES}
@@ -674,8 +1007,41 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
             }
             setScreenState(st);
           }}
-          handleSearch={handleSearch}
-          set_vacio={true}
+          onVolver={() => {
+            if (hasRealResultsRef.current) {
+              setHasSearched(true);
+              setScreenState(SCREEN_STATES.RESULTS);
+            } else {
+              setHasSearched(false);
+              setScreenState(SCREEN_STATES.INPUT);
+            }
+          }}
+          onResultadosBusquedaChat={(promptUsuario, respuestaTxt, searchAct) => {
+            const listaNorm = aplicarVacantesDeBusquedaChat(searchAct?.vacantes_panel || [], searchAct, respuestaTxt);
+            if (listaNorm.length > 0) {
+              const searchNorm = { ...searchAct, vacantes_panel: listaNorm };
+              setConversation((prev) => [
+                ...prev.map((m) => (m?.isNew ? { ...m, isNew: false } : m)),
+                { role: "user", content: promptUsuario },
+                { role: "assistant", content: respuestaTxt, isNew: true, searchAction: searchNorm }
+              ]);
+              setChatHistory((prev) => [
+                ...prev.slice(-4),
+                { role: "user", content: promptUsuario },
+                { role: "assistant", content: respuestaTxt }
+              ]);
+            }
+          }}
+          onSeleccionarVacanteChat={seleccionarVacanteDesdeChat}
+          set_vacio={screenState === SCREEN_STATES.NO_RESULTS}
+          initialPrompt={screenState === SCREEN_STATES.ASSISTANT ? assistantPromptReq : null}
+          curriculumsUsuario={curriculumsUsuario}
+          cvSeleccionado={cvSeleccionado}
+          setCvSeleccionado={setCvSeleccionado}
+          lotesAutoChat={lotesAutoChat}
+          setLotesAutoChat={setLotesAutoChat}
+          limiteChatInfo={limiteChatInfo}
+          onCuotaActualizada={setCuotaChatBase}
         />
       );
     }
@@ -760,9 +1126,37 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
 
         {/* Sección de resultados de búsqueda que muestra Vacantes_screen */}
         {hasSearched && screenState === SCREEN_STATES.RESULTS && (
-          <div id="Job-Search-Section" className="results-fade-in">
-            <div id="IA-Section" style={{ width: "22%", flexDirection: "column" }}>
-              {/* <div
+          <div
+            id="Job-Search-Section"
+            className={`results-fade-in ${mobileResultsView === "detail" ? "mobile-view-detail" : "mobile-view-list"}`}
+          >
+            {mobileChatOpen && (
+              <div
+                id="Mobile-IA-Backdrop"
+                onClick={() => setMobileChatOpen(false)}
+                aria-hidden="true"
+              />
+            )}
+            <div id="IA-Col" className={mobileChatOpen ? "is-mobile-open" : ""}>
+              <span
+                id="IA-Auto-Limit-Badge"
+                className={`ia-auto-limit-badge${limiteChatInfo.restantes === 0 ? " is-full" : limiteChatInfo.usadas > 0 ? " is-active" : ""}`}
+                title={`Límite de vacantes para automatizar con el chat de IA: ${limiteChatInfo.usadas}/${limiteChatInfo.limite} (${limiteChatInfo.restantes} disponibles). Las vacantes con error al postularse no se cuentan.${limiteChatInfo.errores > 0 ? ` Excluidas por error: ${limiteChatInfo.errores}.` : ""}`}
+                aria-label={`Límite de vacantes para automatizar con el chat de IA: ${limiteChatInfo.usadas} de ${limiteChatInfo.limite}`}
+              >
+                {`${limiteChatInfo.usadas}/${limiteChatInfo.limite}`}
+              </span>
+              <button
+                type="button"
+                id="Mobile-IA-Close-Btn"
+                onClick={() => setMobileChatOpen(false)}
+                title="Cerrar Chat IA"
+                aria-label="Cerrar Chat IA"
+              >
+                <HiOutlineX size={16} />
+              </button>
+              <div id="IA-Section" style={{ width: "100%", flexDirection: "column" }}>
+                {/* <div
                 id="Hide-IA-Section"
                 onClick={() => setIAButton((prev) => !prev)}
               >
@@ -777,148 +1171,146 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
                   <div id="Hide-Screen-IA"></div>
                 ) : null}
               </div> */}
-              <div
-                id="IA-Text-Container"
-                ref={iaTextContainerRef}
-              >
-                {conversation.length === 0 && ofertas?.IA_text ? (
-                  <div className="ia-assistant-message">
-                    <TypewriterMarkdown
-                      content={ofertas.IA_text}
-                      isNew={false}
-                      onUpdate={() => {
-                        if (iaTextContainerRef.current) {
-                          iaTextContainerRef.current.scrollTop = iaTextContainerRef.current.scrollHeight;
-                        }
+                <div
+                  id="IA-Text-Container"
+                  ref={iaTextContainerRef}
+                >
+                  {conversation.length === 0 && ofertas?.IA_text ? (
+                    <div className="ia-assistant-message">
+                      <TypewriterMarkdown
+                        content={ofertas.IA_text}
+                        isNew={false}
+                        onUpdate={() => {
+                          if (iaTextContainerRef.current) {
+                            iaTextContainerRef.current.scrollTop = iaTextContainerRef.current.scrollHeight;
+                          }
+                        }}
+                      />
+                    </div>
+                  ) : (
+                    conversation.map((msg, idx) => (
+                      msg.role === "user" ? (
+                        <div key={idx} className="ia-user-bubble">
+                          {msg.content}
+                        </div>
+                      ) : (
+                        <div key={idx} className="ia-assistant-message">
+                          <TypewriterMarkdown
+                            content={msg.content}
+                            isNew={msg.isNew}
+                            onUpdate={() => {
+                              if (iaTextContainerRef.current) {
+                                iaTextContainerRef.current.scrollTop = iaTextContainerRef.current.scrollHeight;
+                              }
+                            }}
+                          />
+                          {msg.autoApplyAction && (
+                            <ChatAutoApplyCard
+                              action={msg.autoApplyAction}
+                              lotesEstado={lotesAutoChat}
+                              disabled={IA_chat_status}
+                              onElegirAlcanceTodos={(act) =>
+                                handleFetch("Para todos mis currículums", {
+                                  accion_chat: "ejecutar_automatizacion",
+                                  alcance_cv: "todos",
+                                  consulta_original: act?.consulta_original || ""
+                                })
+                              }
+                              onElegirUnCv={(cv, act) => {
+                                setCvSeleccionado(String(cv.id));
+                                handleFetch(`Solo para ${cv.nombre}`, {
+                                  accion_chat: "ejecutar_automatizacion",
+                                  alcance_cv: "uno",
+                                  cv_objetivo_id: String(cv.id),
+                                  consulta_original: act?.consulta_original || ""
+                                });
+                              }}
+                              onSeleccionarVacante={(vacObj) => {
+                                setOfertaSeleccionada(vacObj);
+                                setremovercontexto(vacObj);
+                                setVerPagina(SCREEN_STATES2.OFERTA);
+                                setMobileResultsView("detail");
+                                setMobileChatOpen(false);
+                              }}
+                            />
+                          )}
+                          {msg.searchAction && (
+                            <ChatSearchResultsCard
+                              action={msg.searchAction}
+                              onSeleccionarVacante={(vacObj) => {
+                                setOfertaSeleccionada(vacObj);
+                                setremovercontexto(vacObj);
+                                setVerPagina(SCREEN_STATES2.OFERTA);
+                                setMobileResultsView("detail");
+                                setMobileChatOpen(false);
+                              }}
+                              onCargarResultados={(vacList, act) => {
+                                aplicarVacantesDeBusquedaChat(vacList, act, msg.content);
+                                setMobileResultsView("list");
+                                setMobileChatOpen(false);
+                              }}
+                            />
+                          )}
+                        </div>
+                      )
+                    ))
+                  )}
+                  {IA_chat_status && (
+                    <div className="ia-assistant-message" style={{ display: "flex", alignItems: "center", gap: 8, fontStyle: "italic", opacity: 0.85 }}>
+                      <FiLoader size={16} className="spinner-ruedita" />
+                      <span>{iaStatusMessage}</span>
+                    </div>
+                  )}
+                </div>
+                {listarEjecucionesAutoUsuario(usuarioId, syncVersion).length > 0 && (
+                  <div id="IA-Auto-Status-Dock" className="ia-auto-status-dock">
+                    <ChatVacanteStatusCard
+                      cvSeleccionado={cvSeleccionado}
+                      onSeleccionarVacante={(vacObj) => {
+                        setOfertaSeleccionada(vacObj);
+                        setremovercontexto(vacObj);
+                        setVerPagina(SCREEN_STATES2.OFERTA);
+                        setMobileResultsView("detail");
+                        setMobileChatOpen(false);
                       }}
                     />
                   </div>
-                ) : (
-                  conversation.map((msg, idx) => (
-                    msg.role === "user" ? (
-                      <div key={idx} className="ia-user-bubble">
-                        {msg.content}
-                      </div>
-                    ) : (
-                      <div key={idx} className="ia-assistant-message">
-                        <TypewriterMarkdown
-                          content={msg.content}
-                          isNew={msg.isNew}
-                          onUpdate={() => {
-                            if (iaTextContainerRef.current) {
-                              iaTextContainerRef.current.scrollTop = iaTextContainerRef.current.scrollHeight;
-                            }
-                          }}
-                        />
-                      </div>
-                    )
-                  ))
                 )}
-                {IA_chat_status && (
-                  <div className="ia-assistant-message" style={{ display: "flex", alignItems: "center", gap: 8, fontStyle: "italic", opacity: 0.85 }}>
-                    <FiLoader size={16} className="spinner-ruedita" />
-                    <span>{iaStatusMessage}</span>
-                  </div>
-                )}
-              </div>
-              <div id="IA-chat-Container">
-                <div id="chat">
-                  <textarea
-                    id="IA-chat"
-                    placeholder="Escribe tu mensaje aquí..."
-                    value={humantext}
-                    onChange={(e) => setHumantext(e.target.value)}
-                    onKeyDown={handleKeyDown}
-                    disabled={IA_chat_status}
-                  />
-                  <div style={{ display: "flex", flexDirection: "row", gap: 2, alignItems: "center", width: "100%", justifyContent: "space-between" }}>
-                    {removercontexto ? (
-                      <div style={{ display: "flex", justifyContent: "flex-start", alignItems: "center", minWidth: 0, flex: 1, maxWidth: 300, height: 30 }}>
-                        <div
-                          title={
-                            removercontexto?.payload?.Puesto ||
-                            removercontexto?.payload?.puesto ||
-                            removercontexto?.puesto ||
-                            removercontexto?.payload?.titulo ||
-                            ofertaSeleccionada?.payload?.Puesto ||
-                            ofertaSeleccionada?.payload?.puesto ||
-                            ofertaSeleccionada?.puesto ||
-                            ofertaSeleccionada?.payload?.titulo ||
-                            "Vacante seleccionada"
-                          }
-                          style={{
-                            width: "auto",
-                            minWidth: 0,
-                            maxWidth: "100%",
-                            height: 23,
-                            backgroundColor: "black",
-                            color: "white",
-                            borderTopLeftRadius: 5,
-                            borderBottomLeftRadius: 5,
-                            marginTop: 5,
-                            fontSize: 11,
-                            display: "flex",
-                            alignItems: "center",
-                            padding: "0 6px",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap"
-                          }}
-                        >
-                          {removercontexto?.payload?.Puesto ||
-                            removercontexto?.payload?.puesto ||
-                            removercontexto?.puesto ||
-                            removercontexto?.payload?.titulo ||
-                            ofertaSeleccionada?.payload?.Puesto ||
-                            ofertaSeleccionada?.payload?.puesto ||
-                            ofertaSeleccionada?.puesto ||
-                            ofertaSeleccionada?.payload?.titulo ||
-                            "Vacante seleccionada"}
-                        </div>
-                        <div
-                          onClick={() => setremovercontexto(null)}
-                          style={{
-                            width: 20,
-                            flexShrink: 0,
-                            height: 23,
-                            marginTop: 5,
-                            backgroundColor: "black",
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            borderTopRightRadius: 5,
-                            borderBottomRightRadius: 5,
-                            color: "white",
-                            cursor: "pointer"
-                          }}
-                          title="Quitar contexto de la vacante"
-                        >
-                          <HiOutlineX />
-                        </div>
-                      </div>
-                    ) : (
-                      <div />
-                    )}
-                  </div>
-                  <div style={{ display: "flex", justifyContent: "flex-start", alignItems: "center", height: 30, width: "100%" }}>
+                <div id="IA-chat-Container">
+                  <div id="chat">
+                    <textarea
+                      id="IA-chat"
+                      placeholder="Escribe tu mensaje aquí..."
+                      value={humantext}
+                      onChange={(e) => setHumantext(e.target.value)}
+                      onKeyDown={handleKeyDown}
+                      disabled={IA_chat_status}
+                    />
                     <div style={{ display: "flex", flexDirection: "row", gap: 2, alignItems: "center", width: "100%", justifyContent: "space-between" }}>
-                      {(() => {
-                        const cvActivoSel = curriculumsUsuario.find(
-                          (cv) => String(cv?.id) === String(cvSeleccionado)
-                        );
-                        const tituloTooltipCv = cvActivoSel
-                          ? `Currículum activo: ${cvActivoSel.nombre || "CV"}${cvActivoSel.profesion ? ` — ${cvActivoSel.profesion}` : ""}`
-                          : "Currículum: Automático (selecciona el mejor CV según la vacante)";
-                        return (
+                      {removercontexto ? (
+                        <div style={{ display: "flex", justifyContent: "flex-start", alignItems: "center", minWidth: 0, flex: 1, maxWidth: 300, height: 30 }}>
                           <div
-                            title={tituloTooltipCv}
+                            title={
+                              removercontexto?.payload?.Puesto ||
+                              removercontexto?.payload?.puesto ||
+                              removercontexto?.puesto ||
+                              removercontexto?.payload?.titulo ||
+                              ofertaSeleccionada?.payload?.Puesto ||
+                              ofertaSeleccionada?.payload?.puesto ||
+                              ofertaSeleccionada?.puesto ||
+                              ofertaSeleccionada?.payload?.titulo ||
+                              "Vacante seleccionada"
+                            }
                             style={{
                               width: "auto",
-                              maxWidth: 220,
+                              minWidth: 0,
+                              maxWidth: "100%",
                               height: 23,
-                              backgroundColor: "white",
-                              color: "black",
-                              borderRadius: 5,
+                              backgroundColor: "black",
+                              color: "white",
+                              borderTopLeftRadius: 5,
+                              borderBottomLeftRadius: 5,
+                              marginTop: 5,
                               fontSize: 11,
                               display: "flex",
                               alignItems: "center",
@@ -928,87 +1320,151 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
                               whiteSpace: "nowrap"
                             }}
                           >
-                            <select
-                              id="IA-chat-cv-select"
-                              className="ia-chat-cv-select"
-                              aria-label="Seleccionar currículum para el chat"
-                              value={cvSeleccionado}
-                              onChange={(e) => setCvSeleccionado(e.target.value)}
-                              disabled={IA_chat_status}
-                            >
-                              <option value="automatico">Automático</option>
-                              {curriculumsUsuario.map((cv) => {
-                                const tituloCv =
-                                  cv?.nombre ||
-                                  cv?.profesion ||
-                                  cv?.datos?.profesionTitulo ||
-                                  `Currículum ${cv?.id}`;
-                                const areaCv = cv?.profesion || cv?.datos?.profesionTitulo || "";
-                                const sufijoArea =
-                                  areaCv &&
-                                    !String(tituloCv).toLowerCase().includes(String(areaCv).toLowerCase())
-                                    ? ` (${areaCv})`
-                                    : "";
-                                return (
-                                  <option key={String(cv.id)} value={String(cv.id)}>
-                                    {`${tituloCv}${sufijoArea}${cv?.principal ? " ★" : ""}`}
-                                  </option>
-                                );
-                              })}
-                              {!estaAutenticado && (
-                                <option value="" disabled>
-                                  Inicia sesión para ver tus CVs
-                                </option>
-                              )}
-                              {estaAutenticado && curriculumsUsuario.length === 0 && (
-                                <option value="" disabled>
-                                  Sin currículums guardados
-                                </option>
-                              )}
-                            </select>
+                            {removercontexto?.payload?.Puesto ||
+                              removercontexto?.payload?.puesto ||
+                              removercontexto?.puesto ||
+                              removercontexto?.payload?.titulo ||
+                              ofertaSeleccionada?.payload?.Puesto ||
+                              ofertaSeleccionada?.payload?.puesto ||
+                              ofertaSeleccionada?.puesto ||
+                              ofertaSeleccionada?.payload?.titulo ||
+                              "Vacante seleccionada"}
                           </div>
-                        );
-                      })()}
+                          <div
+                            onClick={() => setremovercontexto(null)}
+                            style={{
+                              width: 20,
+                              flexShrink: 0,
+                              height: 23,
+                              marginTop: 5,
+                              backgroundColor: "black",
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              borderTopRightRadius: 5,
+                              borderBottomRightRadius: 5,
+                              color: "white",
+                              cursor: "pointer"
+                            }}
+                            title="Quitar contexto de la vacante"
+                          >
+                            <HiOutlineX />
+                          </div>
+                        </div>
+                      ) : (
+                        <div />
+                      )}
                     </div>
-                    <div style={{ display: "flex", flexDirection: "row", gap: 2, alignItems: "center", flexShrink: 0 }}>
-                      <div
-                        style={{
-                          width: 25,
-                          justifyContent: "center",
-                          display: "flex",
-                          alignItems: "center",
-                          height: 25,
-                          borderRadius: 100,
-                          backgroundColor: "white",
-                          marginRight: 5,
-                          marginTop: 2,
-                          cursor: "pointer"
-                        }}
-                        title="Adjuntar documento"
-                      >
-                        <TiDocumentText size={15} color="black" />
+                    <div style={{ display: "flex", justifyContent: "flex-start", alignItems: "center", height: 30, width: "100%" }}>
+                      <div style={{ display: "flex", flexDirection: "row", gap: 2, alignItems: "center", width: "100%", justifyContent: "space-between" }}>
+                        {(() => {
+                          const cvActivoSel = curriculumsUsuario.find(
+                            (cv) => String(cv?.id) === String(cvSeleccionado)
+                          );
+                          const tituloTooltipCv = cvActivoSel
+                            ? `Currículum activo: ${cvActivoSel.nombre || "CV"}${cvActivoSel.profesion ? ` — ${cvActivoSel.profesion}` : ""}`
+                            : "Currículum: Automático (selecciona el mejor CV según la vacante)";
+                          return (
+                            <div
+                              title={tituloTooltipCv}
+                              style={{
+                                width: "auto",
+                                maxWidth: 220,
+                                height: 23,
+                                backgroundColor: "white",
+                                color: "black",
+                                borderRadius: 5,
+                                fontSize: 11,
+                                display: "flex",
+                                alignItems: "center",
+                                padding: "0 6px",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap"
+                              }}
+                            >
+                              <select
+                                id="IA-chat-cv-select"
+                                className="ia-chat-cv-select"
+                                aria-label="Seleccionar currículum para el chat"
+                                value={cvSeleccionado}
+                                onChange={(e) => setCvSeleccionado(e.target.value)}
+                                disabled={IA_chat_status}
+                              >
+                                <option value="automatico">Automático</option>
+                                {curriculumsUsuario.map((cv) => {
+                                  const tituloCv =
+                                    cv?.nombre ||
+                                    cv?.profesion ||
+                                    cv?.datos?.profesionTitulo ||
+                                    `Currículum ${cv?.id}`;
+                                  const areaCv = cv?.profesion || cv?.datos?.profesionTitulo || "";
+                                  const sufijoArea =
+                                    areaCv &&
+                                      !String(tituloCv).toLowerCase().includes(String(areaCv).toLowerCase())
+                                      ? ` (${areaCv})`
+                                      : "";
+                                  return (
+                                    <option key={String(cv.id)} value={String(cv.id)}>
+                                      {`${tituloCv}${sufijoArea}${cv?.principal ? " ★" : ""}`}
+                                    </option>
+                                  );
+                                })}
+                                {!estaAutenticado && (
+                                  <option value="" disabled>
+                                    Inicia sesión para ver tus CVs
+                                  </option>
+                                )}
+                                {estaAutenticado && curriculumsUsuario.length === 0 && (
+                                  <option value="" disabled>
+                                    Sin currículums guardados
+                                  </option>
+                                )}
+                              </select>
+                            </div>
+                          );
+                        })()}
                       </div>
-                      <div
-                        style={{
-                          width: 25,
-                          justifyContent: "center",
-                          display: "flex",
-                          alignItems: "center",
-                          height: 25,
-                          borderRadius: 100,
-                          backgroundColor: IA_chat_status || !humantext.trim() ? "rgba(255,255,255,0.7)" : "white",
-                          marginRight: 5,
-                          marginTop: 2,
-                          cursor: IA_chat_status || !humantext.trim() ? "not-allowed" : "pointer"
-                        }}
-                        onClick={setClick_handle}
-                        title="Enviar mensaje"
-                      >
-                        {IA_chat_status ? (
-                          <FiLoader size={15} color="black" className="spinner-ruedita" />
-                        ) : (
-                          <VscSend size={15} color="black" />
-                        )}
+                      <div style={{ display: "flex", flexDirection: "row", gap: 2, alignItems: "center", flexShrink: 0 }}>
+                        <div
+                          style={{
+                            width: 25,
+                            justifyContent: "center",
+                            display: "flex",
+                            alignItems: "center",
+                            height: 25,
+                            borderRadius: 100,
+                            backgroundColor: "white",
+                            marginRight: 5,
+                            marginTop: 2,
+                            cursor: "pointer"
+                          }}
+                          title="Adjuntar documento"
+                        >
+                          <TiDocumentText size={15} color="black" />
+                        </div>
+                        <div
+                          style={{
+                            width: 25,
+                            justifyContent: "center",
+                            display: "flex",
+                            alignItems: "center",
+                            height: 25,
+                            borderRadius: 100,
+                            backgroundColor: IA_chat_status || !humantext.trim() ? "rgba(255,255,255,0.7)" : "white",
+                            marginRight: 5,
+                            marginTop: 2,
+                            cursor: IA_chat_status || !humantext.trim() ? "not-allowed" : "pointer"
+                          }}
+                          onClick={setClick_handle}
+                          title="Enviar mensaje"
+                        >
+                          {IA_chat_status ? (
+                            <FiLoader size={15} color="black" className="spinner-ruedita" />
+                          ) : (
+                            <VscSend size={15} color="black" />
+                          )}
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1016,34 +1472,75 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
               </div>
             </div>
             <div id="Searching-Message">
-              <Map datos={ofertas.Vacantes || mockVacantes} onClick={(oferta) => { setOfertaSeleccionada(oferta); setremovercontexto(oferta); }} />
+              <Map
+                datos={ofertas.Vacantes || mockVacantes}
+                onClick={(oferta) => {
+                  setOfertaSeleccionada(oferta);
+                  setremovercontexto(oferta);
+                  setVerPagina(SCREEN_STATES2.OFERTA);
+                  setMobileResultsView("detail");
+                }}
+              />
             </div>
             <div id="Job-Search-Right-Col">
-              <div id="Type-Attachment-Section" className="visible">
-                <div
-                  id="Text-Container"
-                  style={{ backgroundColor: verPagina === SCREEN_STATES2.OFERTA ? "var(--accent-color)" : "" }}
-                  onClick={() => setVerPagina(SCREEN_STATES2.OFERTA)}
+              <div id="Right-Col-Top-Bar">
+                <button
+                  type="button"
+                  id="Mobile-Back-To-List-Btn"
+                  onClick={() => setMobileResultsView("list")}
+                  aria-label="Volver a la lista de vacantes"
                 >
-                  <span id="Texto-Attachment">Oferta</span>
-                </div>
-                <div
-                  id="Text-Container2"
-                  style={{ backgroundColor: verPagina === SCREEN_STATES2.PAGINA ? "var(--accent-color)" : "" }}
-                  onClick={() => setVerPagina(SCREEN_STATES2.PAGINA)}
-                >
-                  <span id="Texto-Attachment">Pagina</span>
-                </div>
-                <div
-                  id="Text-Container3"
-                  style={{ backgroundColor: verPagina === SCREEN_STATES2.MAPA ? "var(--accent-color)" : "" }}
-                  onClick={() => setVerPagina(SCREEN_STATES2.MAPA)}
-                >
-                  <span id="Texto-Attachment">Mapa</span>
+                  <FiArrowLeft size={14} />
+                  <span>Vacantes</span>
+                </button>
+                <div id="Type-Attachment-Section" className="visible">
+                  <div
+                    id="Text-Container"
+                    style={{ backgroundColor: verPagina === SCREEN_STATES2.OFERTA ? "var(--accent-color)" : "" }}
+                    onClick={() => setVerPagina(SCREEN_STATES2.OFERTA)}
+                  >
+                    <span id="Texto-Attachment">Oferta</span>
+                  </div>
+                  <div
+                    id="Text-Container2"
+                    style={{ backgroundColor: verPagina === SCREEN_STATES2.PAGINA ? "var(--accent-color)" : "" }}
+                    onClick={() => setVerPagina(SCREEN_STATES2.PAGINA)}
+                  >
+                    <span id="Texto-Attachment">Pagina</span>
+                  </div>
+                  <div
+                    id="Text-Container3"
+                    style={{ backgroundColor: verPagina === SCREEN_STATES2.MAPA ? "var(--accent-color)" : "" }}
+                    onClick={() => setVerPagina(SCREEN_STATES2.MAPA)}
+                  >
+                    <span id="Texto-Attachment">Mapa</span>
+                  </div>
                 </div>
               </div>
               {renderOfertas()}
             </div>
+            {!mobileChatOpen && (() => {
+              const ejecucionesFab = listarEjecucionesAutoUsuario(usuarioId, syncVersion);
+              const hayPanelRun = ejecucionesFab.some((e) => e.estadoAuto === "running");
+              const hayPanelErr = ejecucionesFab.some((e) => e.estadoAuto === "error");
+              const fabBusy = limiteChatInfo.enCurso > 0 || hayPanelRun;
+              const mostrarDot = fabBusy || hayPanelErr;
+              return (
+                <button
+                  type="button"
+                  id="Mobile-IA-Fab"
+                  className={fabBusy ? "is-busy" : ""}
+                  onClick={() => setMobileChatOpen(true)}
+                  title="Abrir Chat IA"
+                  aria-label="Abrir Chat IA"
+                >
+                  <SiRobotframework size={24} />
+                  {mostrarDot && (
+                    <span className={`mobile-ia-fab-dot ${!fabBusy && hayPanelErr ? "is-error" : ""}`.trim()} />
+                  )}
+                </button>
+              );
+            })()}
           </div >
         )
         }

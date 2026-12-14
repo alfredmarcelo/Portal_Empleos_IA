@@ -4,8 +4,24 @@ import time
 import uuid
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-from typing import Any, Optional, List, Dict
+from typing import Any, Optional, List, Dict, Tuple
 from curriculums_db import db_get_curriculum, db_list_curriculums
+from aplicacion_api import (
+    AplicarAutomaticoRequest,
+    crear_y_lanzar_job_aplicacion,
+    obtener_jobs_memoria_aplicacion,
+    obtener_vacante_keys_activas_usuario,
+)
+from postulaciones_db import db_obtener_cuota_chat_usuario
+from chat_automatizacion import (
+    detectar_intencion_automatizacion_chat,
+    historial_espera_respuesta_alcance_cv,
+    planificar_automatizacion_chat,
+)
+from chat_busqueda import (
+    detectar_intencion_busqueda_vacantes_chat,
+    ejecutar_busqueda_vacantes_chat,
+)
 from chat_ollama import (
     query_ollama,
     DEFAULT_MODEL,
@@ -55,6 +71,11 @@ class prompt(BaseModel):
     model: Optional[str] = None
     usuario_id: Optional[str] = None
     cv_id: Optional[str] = None
+    alcance_cv: Optional[str] = None
+    cv_objetivo_id: Optional[str] = None
+    accion_chat: Optional[str] = None
+    consulta_original: Optional[str] = None
+    cantidad_vacantes: Optional[int] = None
 
 def formatear_datos_vacante(vacante: Any) -> str:
     """Convierte un objeto/diccionario de vacante en un texto formateado con sus campos."""
@@ -251,8 +272,206 @@ def _preparar_chat(usuario_respuesta: prompt):
     return texto_usuario, messages, None
 
 
-async def _ejecutar_consulta_ia(texto_usuario: str, messages: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Ejecuta query_ollama y retorna la respuesta formateada o un fallback seguro."""
+def _combinar_consulta_con_historial(
+    texto_usuario: str,
+    usuario_respuesta: prompt,
+) -> str:
+    """Combina el turno original con la respuesta de alcance multi-CV si viene de un seguimiento."""
+    if usuario_respuesta.consulta_original and usuario_respuesta.consulta_original.strip():
+        return f"{usuario_respuesta.consulta_original.strip()} {texto_usuario}".strip()
+    msgs = usuario_respuesta.messages or []
+    if historial_espera_respuesta_alcance_cv(msgs):
+        usuarios_prev = [
+            str(m.get("content") or "").strip()
+            for m in msgs[:-1]
+            if m.get("role") == "user" and str(m.get("content") or "").strip()
+        ]
+        if usuarios_prev:
+            return f"{usuarios_prev[-1]} {texto_usuario}".strip()
+    return texto_usuario
+
+
+async def _ejecutar_automatizacion_chat(texto_usuario: str, usuario_respuesta: prompt) -> Dict[str, Any]:
+    """Planifica vacantes según uno o varios CVs y lanza hasta 5 jobs simultáneos."""
+    uid = str(usuario_respuesta.usuario_id or "").strip()
+    consulta_compuesta = _combinar_consulta_con_historial(texto_usuario, usuario_respuesta)
+    active_keys = obtener_vacante_keys_activas_usuario(uid) if uid else set()
+
+    plan = await planificar_automatizacion_chat(
+        usuario_id=uid,
+        texto_usuario=consulta_compuesta,
+        cv_id=usuario_respuesta.cv_id,
+        alcance_cv=usuario_respuesta.alcance_cv,
+        cv_objetivo_id=usuario_respuesta.cv_objetivo_id,
+        messages=usuario_respuesta.messages,
+        active_keys=active_keys,
+        cantidad_forzada=usuario_respuesta.cantidad_vacantes,
+        jobs_memoria_dict=obtener_jobs_memoria_aplicacion(),
+    )
+
+    if plan.get("status") != "listo":
+        msg_txt = filtrar_fugas_sistema(plan.get("mensaje") or "No fue posible iniciar la automatización.")
+        res_bloqueado = {
+            **_formatear_respuesta_chat(msg_txt),
+            "auto_apply_action": plan.get("auto_apply_action"),
+        }
+        if uid and uid != "default_user":
+            res_bloqueado["auto_quota"] = db_obtener_cuota_chat_usuario(
+                uid, jobs_memoria_dict=obtener_jobs_memoria_aplicacion()
+            )
+        return res_bloqueado
+
+    jobs_lanzados: List[Dict[str, Any]] = []
+    errores_lanzamiento: List[Dict[str, Any]] = []
+    seleccionadas = plan.get("seleccionadas") or []
+
+    async def _lanzar_uno(item: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        req_job = AplicarAutomaticoRequest(
+            id_oferta=str(item.get("id_oferta") or "") or None,
+            url_oferta=item.get("url_oferta") or None,
+            url_postular=item.get("url_postular") or None,
+            puesto=item.get("puesto") or None,
+            empresa=item.get("empresa") or None,
+            usuario_id=uid,
+            correo_vacantes=plan.get("correo_vacantes") or None,
+            cv_id=str(item.get("cv_id") or "") or None,
+            enviar=bool(plan.get("enviar", True)),
+            headless=True,
+        )
+        try:
+            job = await crear_y_lanzar_job_aplicacion(
+                req_job,
+                cv_nombre_info=item.get("cv_nombre") or "",
+                es_chat_ia=True,
+            )
+            return {
+                "job_id": job.get("job_id"),
+                "vacante_key": job.get("vacante_key") or item.get("vacante_key"),
+                "status": job.get("status") or "queued",
+                "etapa": job.get("etapa") or "En cola...",
+                "puesto": item.get("puesto") or job.get("puesto"),
+                "empresa": item.get("empresa") or job.get("empresa"),
+                "nombre_portal": job.get("nombre_portal") or item.get("nombre_portal"),
+                "plataforma": job.get("plataforma") or item.get("plataforma"),
+                "id_oferta": item.get("id_oferta") or job.get("id_oferta"),
+                "url_oferta": item.get("url_oferta") or job.get("url_objetivo"),
+                "url_postular": item.get("url_postular") or "",
+                "cv_id": item.get("cv_id"),
+                "cv_nombre": item.get("cv_nombre"),
+                "afinidad_pct": item.get("afinidad_pct"),
+                "motivo": item.get("motivo"),
+                "vacante_obj": item.get("vacante_obj"),
+            }, None
+        except HTTPException as exc:
+            return None, {"puesto": item.get("puesto") or "", "error": str(exc.detail)}
+        except Exception as exc:
+            return None, {"puesto": item.get("puesto") or "", "error": str(exc)}
+
+    resultados_lanzamiento = await asyncio.gather(*(_lanzar_uno(it) for it in seleccionadas))
+    for job_ok, err_item in resultados_lanzamiento:
+        if job_ok:
+            jobs_lanzados.append(job_ok)
+        elif err_item:
+            errores_lanzamiento.append(err_item)
+
+    if not jobs_lanzados:
+        motivos = "; ".join(f"{e['puesto']}: {e['error']}" for e in errores_lanzamiento[:3])
+        msg_fail = f"No se pudo iniciar ninguna postulación automática ({motivos or 'sin vacantes disponibles'})."
+        return {
+            **_formatear_respuesta_chat(filtrar_fugas_sistema(msg_fail)),
+            "auto_apply_action": {"tipo": "sin_vacantes", "errores": errores_lanzamiento},
+        }
+
+    distribucion = plan.get("distribucion") or []
+    resumen_dist = ", ".join(
+        f"**{d['cantidad']}** para *{d['cv_nombre']}*"
+        for d in distribucion
+    )
+    aviso_limite = ""
+    if plan.get("recortado_por_cuota"):
+        c_prev = plan.get("cuota_previa") or {}
+        aviso_limite = f" *(Se ajustó al cupo restante de tu marcador {c_prev.get('usadas', 0)}/{c_prev.get('limite', 5)}.)*"
+    elif plan.get("recortado_por_limite"):
+        aviso_limite = " *(Se aplicó el límite máximo de **5 vacantes** simultáneas.)*"
+    cuota_actualizada = db_obtener_cuota_chat_usuario(
+        uid, jobs_memoria_dict=obtener_jobs_memoria_aplicacion()
+    )
+    modo_txt = "de forma simultánea" if plan.get("enviar") else "en modo prueba (pre-envío, sin confirmar envío)"
+    lineas_jobs = "\n".join(
+        f"- **{j['puesto']}** · {j['empresa']} *({j['nombre_portal']} — CV: {j['cv_nombre']}, {j['afinidad_pct']}% afinidad)*"
+        for j in jobs_lanzados
+    )
+    msg_final = (
+        f"Inicié **{len(jobs_lanzados)} automatización(es)** {modo_txt}.{aviso_limite}\n\n"
+        f"**Reparto por currículum:** {resumen_dist}\n\n"
+        f"{lineas_jobs}\n\n"
+        "Puedes seguir el progreso en tiempo real debajo de este mensaje o directamente en la lista de vacantes."
+    )
+    msg_final = filtrar_fugas_sistema(msg_final)
+
+    return {
+        **_formatear_respuesta_chat(msg_final),
+        "auto_quota": cuota_actualizada,
+        "auto_apply_action": {
+            "tipo": "lote_iniciado",
+            "enviar": bool(plan.get("enviar", True)),
+            "limite": plan.get("limite", len(jobs_lanzados)),
+            "alcance": plan.get("alcance", "uno"),
+            "distribucion": distribucion,
+            "jobs": jobs_lanzados,
+            "errores": errores_lanzamiento,
+        },
+    }
+
+
+async def _ejecutar_consulta_ia(
+    texto_usuario: str,
+    messages: List[Dict[str, Any]],
+    usuario_respuesta: Optional[prompt] = None,
+) -> Dict[str, Any]:
+    """Ejecuta automatización solicitada desde el chat o query_ollama si es conversación normal."""
+    if usuario_respuesta is not None and detectar_intencion_automatizacion_chat(
+        texto_usuario,
+        messages=usuario_respuesta.messages or messages,
+        accion_chat=usuario_respuesta.accion_chat,
+    ):
+        try:
+            return await _ejecutar_automatizacion_chat(texto_usuario, usuario_respuesta)
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return {
+                **_formatear_respuesta_chat(
+                    filtrar_fugas_sistema(
+                        f"Ocurrió un inconveniente al planificar la automatización desde el chat: {e}"
+                    )
+                ),
+                "auto_apply_action": {"tipo": "sin_vacantes"},
+            }
+
+    if usuario_respuesta is not None and detectar_intencion_busqueda_vacantes_chat(
+        texto_usuario,
+        accion_chat=usuario_respuesta.accion_chat,
+        messages=usuario_respuesta.messages or messages,
+    ):
+        try:
+            return await ejecutar_busqueda_vacantes_chat(
+                texto_usuario=texto_usuario,
+                usuario_id=str(usuario_respuesta.usuario_id or "").strip(),
+                cv_id=usuario_respuesta.cv_id,
+            )
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return {
+                **_formatear_respuesta_chat(
+                    filtrar_fugas_sistema(
+                        f"Ocurrió un inconveniente al buscar vacantes desde el chat: {e}"
+                    )
+                ),
+                "search_action": {"tipo": "sin_resultados", "vacantes_panel": [], "vacantes_destacadas": []},
+            }
+
     print(f"Chat IA prompt recibido para Ollama local (modelo {DEFAULT_MODEL}): {texto_usuario[:100]}...")
     try:
         respuesta_ia = await query_ollama(messages, model=DEFAULT_MODEL, enable_tools=True)
@@ -263,9 +482,14 @@ async def _ejecutar_consulta_ia(texto_usuario: str, messages: List[Dict[str, Any
         return _formatear_respuesta_chat(fallback_msg)
 
 
-async def _procesar_job_chat(job_id: str, texto_usuario: str, messages: List[Dict[str, Any]]):
+async def _procesar_job_chat(
+    job_id: str,
+    texto_usuario: str,
+    messages: List[Dict[str, Any]],
+    usuario_respuesta: Optional[prompt] = None,
+):
     """Ejecuta un trabajo de chat en segundo plano y guarda el resultado para polling corto."""
-    resultado = await _ejecutar_consulta_ia(texto_usuario, messages)
+    resultado = await _ejecutar_consulta_ia(texto_usuario, messages, usuario_respuesta=usuario_respuesta)
     if job_id in CHAT_JOBS:
         CHAT_JOBS[job_id] = {
             "status": "done",
@@ -295,7 +519,7 @@ async def iniciar_session_chat(usuario_respuesta: prompt):
         "created_at": time.time(),
         "result": None,
     }
-    task = asyncio.create_task(_procesar_job_chat(job_id, texto_usuario, messages))
+    task = asyncio.create_task(_procesar_job_chat(job_id, texto_usuario, messages, usuario_respuesta=usuario_respuesta))
     CHAT_TASKS.add(task)
     task.add_done_callback(CHAT_TASKS.discard)
     return {"job_id": job_id, "status": "pending"}
@@ -317,10 +541,20 @@ async def obtener_estado_chat(job_id: str):
     return {"job_id": job_id, "status": "done", **resultado}
 
 
+@route.get('/Chat_llm/cuota/{usuario_id}')
+@route.get('/Chat_llm/cuota/{usuario_id}/')
+async def obtener_cuota_chat_endpoint(usuario_id: str):
+    """Devuelve el marcador actual de vacantes automatizadas en el Chat IA (excluye errores)."""
+    return db_obtener_cuota_chat_usuario(
+        usuario_id,
+        jobs_memoria_dict=obtener_jobs_memoria_aplicacion(),
+    )
+
+
 @route.post('/Chat_llm/')
 @route.post('/Chat_llm')
 async def Abrir_session_Chat(usuario_respuesta: prompt):
     texto_usuario, messages, respuesta_confidencial = _preparar_chat(usuario_respuesta)
     if respuesta_confidencial is not None:
         return respuesta_confidencial
-    return await _ejecutar_consulta_ia(texto_usuario, messages)
+    return await _ejecutar_consulta_ia(texto_usuario, messages, usuario_respuesta=usuario_respuesta)

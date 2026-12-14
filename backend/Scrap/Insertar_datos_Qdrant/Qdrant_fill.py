@@ -13,6 +13,7 @@ import os
 import re
 import json
 import time
+import hashlib
 import argparse
 from typing import List, Dict, Any, Optional, Union
 
@@ -43,6 +44,8 @@ except ImportError:
 # Rutas predeterminadas
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 DEFAULT_JSON_CANDIDATES = [
+    os.path.join(BASE_DIR, "Scrap/vacantes_aldaba.json"),
+    os.path.join(BASE_DIR, "Scrap/vacantes_computrabajo.json"),
     os.path.join(BASE_DIR, "Scrap/vacantes_chiripas.json"),
     os.path.join(BASE_DIR, "Scrap/vacantes_empleateya.json"),
     os.path.join(BASE_DIR, "Scrap/vacantes_trabajosdiarios.json"),
@@ -196,7 +199,8 @@ def insertar_vacantes_en_qdrant(
     qdrant_port: int = 6333,
     ollama_host: str = "http://localhost:11434",
     embed_model: str = DEFAULT_EMBED_MODEL,
-    recreate: bool = False
+    recreate: bool = False,
+    excluir_inexistentes: bool = True
 ) -> int:
     """Función principal para generar embeddings e insertar vacantes en Qdrant desde uno o varios JSONs."""
 
@@ -296,12 +300,65 @@ def insertar_vacantes_en_qdrant(
             )
             log_success(f"Colección '{collection_name}' recreada con tamaño {dim_vector}.")
 
-    # 4. Procesar e insertar puntos
+    # 4. Procesar e insertar puntos (sincronizando bloqueo global de vacantes inexistentes)
+    mapa_inexistentes: Dict[str, Dict[str, Any]] = {}
+    q_dir_actual = os.path.dirname(os.path.abspath(__file__))
+    if q_dir_actual not in sys.path:
+        sys.path.insert(0, q_dir_actual)
+    try:
+        from postulaciones_db import (
+            _normalizar_url,
+            db_listar_mapa_vacantes_inexistentes,
+            detectar_plataforma_url,
+            extraer_id_numerico_vacante,
+            resolver_vacante_key,
+        )
+        _, mapa_inexistentes = db_listar_mapa_vacantes_inexistentes()
+    except Exception:
+        mapa_inexistentes = {}
+
     puntos = []
     ids_usados = set()
+    omitidas_inexistentes = 0
     log_info("Generando embeddings semánticos e indexando en Qdrant...")
 
     for idx, v in enumerate(vacantes):
+        raw_id_chk = v.get("id_oferta")
+        url_chk = v.get("URL") or v.get("url_oferta") or v.get("url") or ""
+        url_post_chk = v.get("url_postular") or ""
+        portal_chk = v.get("portal") or ""
+        info_inex_q = None
+        if mapa_inexistentes:
+            try:
+                id_norm_q = extraer_id_numerico_vacante(
+                    id_oferta=raw_id_chk, url_oferta=url_chk, url_postular=url_post_chk
+                )
+                vkey_q = resolver_vacante_key(
+                    id_oferta=id_norm_q or raw_id_chk,
+                    url_oferta=url_chk,
+                    url_postular=url_post_chk,
+                    puesto=v.get("Puesto") or v.get("puesto") or "",
+                    empresa=v.get("Nombre_Empresa") or v.get("empresa") or "",
+                    nombre_portal=portal_chk,
+                )
+                plat_q = detectar_plataforma_url(url_chk, url_post_chk, portal_chk)
+                cid_q = (
+                    f"{plat_q}:id:{id_norm_q}"
+                    if plat_q in ("empleateya", "chiripas", "computrabajo", "aldaba", "tuempleord") and id_norm_q
+                    else (f"id:{id_norm_q}" if id_norm_q else "")
+                )
+                url_n_q = _normalizar_url(url_chk).lower()
+                info_inex_q = (
+                    mapa_inexistentes.get(vkey_q)
+                    or (mapa_inexistentes.get(cid_q) if cid_q else None)
+                    or (mapa_inexistentes.get(f"url:{url_n_q}") if url_n_q else None)
+                )
+            except Exception:
+                info_inex_q = None
+
+        if info_inex_q and excluir_inexistentes:
+            omitidas_inexistentes += 1
+            continue
         texto_natural = convertir_texto_a_lenguaje_natural(v)
         prompt_doc = f"search_document: {texto_natural}" if "nomic" in str(embed_model).lower() else texto_natural
         vector = None
@@ -326,14 +383,16 @@ def insertar_vacantes_en_qdrant(
             continue
 
         # ID único numérico garantizado sin colisiones
-        point_id = idx + 1
         raw_id = v.get("id_oferta")
         if raw_id and str(raw_id).isdigit() and int(raw_id) not in ids_usados:
             point_id = int(raw_id)
         else:
-            cand_id = idx + 1
+            clave_id = str(raw_id or v.get("url_oferta") or v.get("url") or f"{idx}")
+            cand_id = int(hashlib.sha1(clave_id.encode("utf-8")).hexdigest()[:13], 16)
+            if cand_id <= 0:
+                cand_id = idx + 1
             while cand_id in ids_usados:
-                cand_id += 100000
+                cand_id += 1
             point_id = cand_id
         ids_usados.add(point_id)
 
@@ -373,6 +432,8 @@ def insertar_vacantes_en_qdrant(
 
         payload = {
             "id_oferta": point_id,
+            "id_oferta_portal": str(raw_id or point_id),
+            "portal": v.get("portal") or "",
             "Puesto": puesto,
             "Nombre_Empresa": empresa,
             "Modalidad": modalidad,
@@ -402,7 +463,12 @@ def insertar_vacantes_en_qdrant(
             "formato_ubicacion": v.get("formato_ubicacion") or ubicacion,
             "formato_horario": v.get("formato_horario") or horario,
             "formato_telefono": v.get("formato_telefono") or telefono,
-            "formato_distancia": v.get("formato_distancia") or "No calculada"
+            "formato_distancia": v.get("formato_distancia") or "No calculada",
+            **({
+                "no_existe": True,
+                "bloqueada": True,
+                "motivo_no_existe": info_inex_q.get("mensaje") or "Esta vacante ya no existe en su portal.",
+            } if info_inex_q else {})
         }
 
         puntos.append(PointStruct(id=point_id, vector=vector, payload=payload))
@@ -414,6 +480,8 @@ def insertar_vacantes_en_qdrant(
     log_info(f"Insertando {len(puntos)} puntos en la colección '{collection_name}'...")
     cliente_qdrant.upsert(collection_name=collection_name, points=puntos)
     log_success(f"¡Insertadas exitosamente {len(puntos)} vacantes en Qdrant!")
+    if omitidas_inexistentes:
+        log_info(f"Omitidas por bloqueo global (ya no existen): {omitidas_inexistentes}")
 
     # 6. Verificación rápida de conteo
     conteo = cliente_qdrant.count(collection_name=collection_name).count
@@ -430,6 +498,8 @@ def main():
     parser.add_argument("--host", type=str, default="localhost", help="Host de Qdrant (default: localhost)")
     parser.add_argument("--port", type=int, default=6333, help="Puerto de Qdrant (default: 6333)")
     parser.add_argument("--recreate", action="store_true", help="Eliminar y recrear la colección desde cero")
+    parser.add_argument("--excluir-inexistentes", dest="excluir_inexistentes", action="store_true", default=True, help="Omitir vacantes registradas en Postulaciones_App.Vacantes_Inexistentes (default: True)")
+    parser.add_argument("--incluir-inexistentes", dest="excluir_inexistentes", action="store_false", help="Incluir incluso vacantes marcadas como eliminadas")
     args = parser.parse_args()
 
     print(f"\n{Colors.BOLD}{Colors.CYAN}==================================================================={Colors.RESET}")
@@ -444,7 +514,8 @@ def main():
             qdrant_host=args.host,
             qdrant_port=args.port,
             embed_model=args.model,
-            recreate=args.recreate
+            recreate=args.recreate,
+            excluir_inexistentes=args.excluir_inexistentes
         )
         duracion = time.time() - t0
         print(f"\n{Colors.BOLD}{Colors.GREEN}==================================================================={Colors.RESET}")

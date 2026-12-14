@@ -8,8 +8,8 @@ import {
     TIPOS_RUTA,
 } from './Components/Coordenadas_vacantes';
 import { IoLocationOutline, IoDocumentTextOutline, IoListOutline, IoSparklesOutline } from "react-icons/io5";
-import { FiLoader, FiCheck, FiExternalLink, FiAlertCircle, FiLock, FiSend, FiSlash, FiRefreshCw } from "react-icons/fi";
-import { postAplicarAutomatizacion, resolverVacanteJson, actualizarPerfilDatosUsuario } from "./chatTransport";
+import { FiLoader, FiCheck, FiLock, FiSlash } from "react-icons/fi";
+import { resolverVacanteJson } from "./chatTransport";
 import { useAuth } from "./AuthContext";
 import {
     obtenerClavesVacanteLocal,
@@ -19,13 +19,16 @@ import {
     registrarDisponibilidadAuto,
     esPlataformaConCedula,
     usuarioTieneDocumento,
+    obtenerEstadoNoExisteVacante,
     obtenerEstadoEjecucionAuto,
     guardarEstadoEjecucionAuto,
-    registrarJobPollerLocal,
-    liberarJobPollerLocal,
     sincronizarTrabajosActivosUsuario,
     useVacantesEstadoSync,
 } from "./vacantesEstadoCache";
+import {
+    ejecutarAutomatizacionVacante,
+    interrumpirAutomatizacionVacante,
+} from "./autoApplyRunner";
 import {
     normalizarSueldo,
     normalizarEmpresa,
@@ -63,20 +66,9 @@ export default function Vacantes_screen({ ofertaSeleccionada, cvSeleccionado = "
     const [distancia, setDistancia] = useState(0);
     const [estadoRuta, setEstadoRuta] = useState("calculando"); // "calculando", "ok", "no_disponible"
     const [tiporuta] = useState(TIPOS_RUTA.AUTO);
-    const [estadoAuto, setEstadoAuto] = useState("idle"); // "idle" | "running" | "done" | "error"
-    const [mensajeAuto, setMensajeAuto] = useState("");
-    const [resultadoAuto, setResultadoAuto] = useState(null);
-    const [noCumpleRequisitosInfo, setNoCumpleRequisitosInfo] = useState(null);
+    const [estadoAuto, setEstadoAuto] = useState("idle"); // "idle" | "running" | "done" | "error" | "cancelled"
     const [disponibleAuto, setDisponibleAuto] = useState(null); // null (verificando) | true | false
     const [estadoVacanteBd, setEstadoVacanteBd] = useState(null);
-    const [pideDatosPerfil, setPideDatosPerfil] = useState(false);
-    const [pendienteEnviarReal, setPendienteEnviarReal] = useState(false);
-    const [generoInput, setGeneroInput] = useState("");
-    const [fechaNacInput, setFechaNacInput] = useState("");
-    const [tipoDocInput, setTipoDocInput] = useState("Cédula");
-    const [numeroDocInput, setNumeroDocInput] = useState("");
-    const [nacionalidadInput, setNacionalidadInput] = useState("DOMINICANA");
-    const [guardandoDatosPerfil, setGuardandoDatosPerfil] = useState(false);
     const { usuario, setUsuario, refrescarUsuario, estaAutenticado, irARegistro } = useAuth();
     const usuarioId = usuario?.usuario_id || "";
     const syncVersion = useVacantesEstadoSync(usuarioId);
@@ -85,58 +77,107 @@ export default function Vacantes_screen({ ofertaSeleccionada, cvSeleccionado = "
     const containerRef = useRef(null);
 
     const payloadVacante = ofertaSeleccionada?.payload || {};
-    const idOferta = String(payloadVacante.id_oferta || ofertaSeleccionada?.id || "");
+    const idOferta = String(payloadVacante.id_oferta_portal || payloadVacante.id_oferta || ofertaSeleccionada?.id || "");
     const urlOferta = payloadVacante.url_oferta || payloadVacante.URL || payloadVacante.url || "";
     const urlPostular = payloadVacante.url_postular || "";
-    const infoVacActual = { idOferta, urlOferta, urlPostular, puesto: Puesto, empresa: empresaNombre };
+    const portalVacante = payloadVacante.portal || ofertaSeleccionada?.portal || payloadVacante.nombre_portal || "";
+    const infoVacActual = { idOferta, urlOferta, urlPostular, puesto: Puesto, empresa: empresaNombre, portal: portalVacante };
     const claveVacanteActual = obtenerClavesVacanteLocal(infoVacActual)[0];
     const claveVacanteActivaRef = useRef(claveVacanteActual);
     claveVacanteActivaRef.current = claveVacanteActual;
     const ejecucionCompartida = obtenerEstadoEjecucionAuto(usuarioId, infoVacActual, syncVersion);
+    const estadoBdSync = buscarEstadoLocalVacante(usuario, infoVacActual, syncVersion);
     const esEmpleateYa = esPlataformaConCedula(ofertaSeleccionada);
-    const portalKey = esEmpleateYa ? "empleateya" : "trabajosdiarios";
-    const nombrePortalUi = esEmpleateYa ? "Empléate Ya" : "TrabajosDiarios";
+    const esChiripas = /chiripas\.com|chiripas/i.test(`${urlOferta} ${urlPostular} ${portalVacante}`);
+    const esComputrabajo = /computrabajo\.com|computrabajo/i.test(`${urlOferta} ${urlPostular} ${portalVacante}`);
+    const esAldaba = /aldaba\.com|aldaba/i.test(`${urlOferta} ${urlPostular} ${portalVacante}`);
+    const esTuEmpleoRD = /tuempleord\.do|tu\s*empleo\s*rd|tuempleord/i.test(`${urlOferta} ${urlPostular} ${portalVacante}`);
+    const portalKey = esEmpleateYa ? "empleateya" : esChiripas ? "chiripas" : esComputrabajo ? "computrabajo" : esAldaba ? "aldaba" : esTuEmpleoRD ? "tuempleord" : "trabajosdiarios";
     const tieneDocumentoUsuario = usuarioTieneDocumento(usuario);
     const faltaCedulaParaPlataforma = Boolean(estaAutenticado && esEmpleateYa && !tieneDocumentoUsuario);
+    const estadoNoExisteSync = !estadoVacanteBd?.postulada
+        ? obtenerEstadoNoExisteVacante(usuario, ofertaSeleccionada, syncVersion)
+        : null;
+    const esVacanteNoExiste = Boolean(
+        !estadoVacanteBd?.postulada &&
+        (estadoVacanteBd?.no_existe || estadoVacanteBd?.motivo_codigo === "no_existe" || estadoNoExisteSync)
+    );
+    const motivoNoExiste =
+        estadoVacanteBd?.mensaje ||
+        estadoNoExisteSync?.mensaje ||
+        payloadVacante?.motivo_no_existe ||
+        "Esta vacante ya no existe, cerró o expiró en su portal de origen.";
+
+    // Si una verificación en segundo plano marca esta vacante como inexistente mientras está abierta, reflejar bloqueo al instante
+    useEffect(() => {
+        if (estadoNoExisteSync && !estadoVacanteBd?.postulada && !estadoVacanteBd?.no_existe) {
+            setEstadoVacanteBd(estadoNoExisteSync);
+            setDisponibleAuto(false);
+            setEstadoAuto("error");
+        }
+    }, [claveVacanteActual, estadoNoExisteSync, estadoVacanteBd?.postulada, estadoVacanteBd?.no_existe]);
+
+    // Reflejar bloqueos o postulaciones completadas desde Chat IA u otras pestañas
+    useEffect(() => {
+        if (!estadoBdSync) return;
+        if (estadoBdSync.bloqueada && !estadoVacanteBd?.bloqueada) {
+            setEstadoVacanteBd(estadoBdSync);
+            setDisponibleAuto(false);
+            cacheDisponibilidadAuto.set(`${usuarioId || "anon"}|${idOferta}|${urlOferta}|${Puesto}|${empresaNombre}`, {
+                disponible: false,
+                estadoUsuario: estadoBdSync,
+            });
+        } else if (!estadoVacanteBd) {
+            setEstadoVacanteBd(estadoBdSync);
+        }
+    }, [claveVacanteActual, estadoBdSync?.bloqueada, estadoBdSync?.postulada, estadoBdSync?.no_existe, estadoVacanteBd, usuarioId, idOferta, urlOferta, Puesto, empresaNombre]);
 
     // Sincronizar en tiempo real cualquier avance/cierre del trabajo en segundo plano para la vacante visible
     useEffect(() => {
-        if (!ejecucionCompartida) return;
+        if (!ejecucionCompartida) {
+            setEstadoAuto("idle");
+            return;
+        }
         setEstadoAuto(ejecucionCompartida.estadoAuto || "idle");
-        setMensajeAuto(ejecucionCompartida.mensajeAuto || "");
-        setResultadoAuto(ejecucionCompartida.resultadoAuto || null);
-        setNoCumpleRequisitosInfo(ejecucionCompartida.noCumpleRequisitosInfo || null);
-        setPideDatosPerfil(Boolean(ejecucionCompartida.pideDatosPerfil));
-        setPendienteEnviarReal(Boolean(ejecucionCompartida.pendienteEnviarReal));
         if (ejecucionCompartida.estadoAuto === "running") {
             setDisponibleAuto(true);
         }
-    }, [claveVacanteActual, ejecucionCompartida?.updatedAt]);
+    }, [claveVacanteActual, ejecucionCompartida?.updatedAt, ejecucionCompartida?.estadoAuto]);
 
     useEffect(() => {
         let activo = true;
         if (containerRef.current) {
             containerRef.current.scrollTop = 0;
         }
-        const infoVac = { idOferta, urlOferta, urlPostular, puesto: Puesto, empresa: empresaNombre };
+        const infoVac = { idOferta, urlOferta, urlPostular, puesto: Puesto, empresa: empresaNombre, portal: portalVacante };
         const uidInicial = usuarioRef.current?.usuario_id || usuarioId;
         const ejecGuardada = obtenerEstadoEjecucionAuto(uidInicial, infoVac);
-        if (ejecGuardada) {
-            setEstadoAuto(ejecGuardada.estadoAuto || "idle");
-            setMensajeAuto(ejecGuardada.mensajeAuto || "");
-            setResultadoAuto(ejecGuardada.resultadoAuto || null);
-            setNoCumpleRequisitosInfo(ejecGuardada.noCumpleRequisitosInfo || null);
-            setPideDatosPerfil(Boolean(ejecGuardada.pideDatosPerfil));
-            setPendienteEnviarReal(Boolean(ejecGuardada.pendienteEnviarReal));
-        } else {
-            setEstadoAuto("idle");
-            setMensajeAuto("");
-            setResultadoAuto(null);
-            setNoCumpleRequisitosInfo(null);
-            setPideDatosPerfil(false);
-            setPendienteEnviarReal(false);
+        setEstadoAuto(ejecGuardada?.estadoAuto || "idle");
+        if (ejecGuardada?.estadoAuto === "running") {
+            setDisponibleAuto(true);
+            return () => {
+                activo = false;
+            };
         }
         setEstadoVacanteBd(null);
+
+        const aplicarEstadoBloqueo = (estLocal) => {
+            setEstadoVacanteBd(estLocal || null);
+            if (estLocal?.bloqueada) {
+                setDisponibleAuto(false);
+                setEstadoAuto(estLocal.postulada ? "done" : "error");
+                return true;
+            }
+            return false;
+        };
+
+        const noExisteInicial = obtenerEstadoNoExisteVacante(usuarioRef.current, ofertaSeleccionada);
+        if (noExisteInicial) {
+            aplicarEstadoBloqueo(noExisteInicial);
+            return () => {
+                activo = false;
+            };
+        }
 
         if (!estaAutenticado) {
             setDisponibleAuto(null);
@@ -144,22 +185,6 @@ export default function Vacantes_screen({ ofertaSeleccionada, cvSeleccionado = "
                 activo = false;
             };
         }
-
-        const aplicarEstadoBloqueo = (estLocal) => {
-            setEstadoVacanteBd(estLocal || null);
-            if (estLocal?.bloqueada) {
-                setDisponibleAuto(false);
-                setEstadoAuto(estLocal.postulada ? "done" : "error");
-                setMensajeAuto(
-                    estLocal.mensaje ||
-                    (estLocal.postulada
-                        ? "Ya te postulaste con éxito a esta vacante."
-                        : "Postulación bloqueada para esta vacante.")
-                );
-                return true;
-            }
-            return false;
-        };
 
         const comprobarYResolver = async () => {
             const usrActual = usuarioRef.current;
@@ -272,9 +297,24 @@ export default function Vacantes_screen({ ofertaSeleccionada, cvSeleccionado = "
     ]);
 
     const handleAplicarManual = async () => {
+        if (esVacanteNoExiste) {
+            guardarEstadoEjecucionAuto(usuarioId, infoVacActual, {
+                origen: "panel",
+                ofertaObj: ofertaSeleccionada,
+                estadoAuto: "error",
+                jobId: "",
+                mensajeAuto: motivoNoExiste,
+            });
+            return;
+        }
         if (estadoVacanteBd?.postulada) {
-            setEstadoAuto("done");
-            setMensajeAuto(estadoVacanteBd.mensaje || "Ya te postulaste con éxito a esta vacante.");
+            guardarEstadoEjecucionAuto(usuarioId, infoVacActual, {
+                origen: "panel",
+                ofertaObj: ofertaSeleccionada,
+                estadoAuto: "done",
+                jobId: "",
+                mensajeAuto: estadoVacanteBd.mensaje || "Ya te postulaste con éxito a esta vacante.",
+            });
             return;
         }
         const directo = urlOferta || urlPostular;
@@ -283,8 +323,13 @@ export default function Vacantes_screen({ ofertaSeleccionada, cvSeleccionado = "
             return;
         }
         if (estadoVacanteBd?.bloqueada) {
-            setEstadoAuto("error");
-            setMensajeAuto(estadoVacanteBd.mensaje || "Esta vacante se encuentra bloqueada y no permite más solicitudes.");
+            guardarEstadoEjecucionAuto(usuarioId, infoVacActual, {
+                origen: "panel",
+                ofertaObj: ofertaSeleccionada,
+                estadoAuto: "error",
+                jobId: "",
+                mensajeAuto: estadoVacanteBd.mensaje || "Esta vacante se encuentra bloqueada y no permite más solicitudes.",
+            });
             return;
         }
         try {
@@ -298,439 +343,68 @@ export default function Vacantes_screen({ ofertaSeleccionada, cvSeleccionado = "
             if (urlResuelta) {
                 window.open(urlResuelta, "_blank", "noopener,noreferrer");
             } else {
-                setEstadoAuto("error");
-                setMensajeAuto("Esta vacante no tiene enlace asociado en vacantes_trabajosdiarios.json.");
+                guardarEstadoEjecucionAuto(usuarioId, infoVacActual, {
+                    origen: "panel",
+                    ofertaObj: ofertaSeleccionada,
+                    estadoAuto: "error",
+                    jobId: "",
+                    mensajeAuto: "Esta vacante no tiene enlace asociado en el catálogo.",
+                });
             }
         } catch (err) {
-            setEstadoAuto("error");
-            setMensajeAuto(err?.message || "No se pudo resolver el enlace de la vacante.");
+            guardarEstadoEjecucionAuto(usuarioId, infoVacActual, {
+                origen: "panel",
+                ofertaObj: ofertaSeleccionada,
+                estadoAuto: "error",
+                jobId: "",
+                mensajeAuto: err?.message || "No se pudo resolver el enlace de la vacante.",
+            });
         }
     };
 
-    const ejecutarAplicacion = async (enviarReal = true, usuarioOverride = null) => {
+    const estaAutomatizando =
+        estadoAuto === "running" || ejecucionCompartida?.estadoAuto === "running";
+
+    const handleAplicarAutomatizacion = () => {
         if (!estaAutenticado) {
             irARegistro();
             return;
         }
-        let usrAct = usuarioOverride || usuario;
-        const necesitaVerificarEnBd = (u) => {
-            if (!u) return false;
-            const perfOk = Boolean(u?.plataformas_cuentas?.[portalKey]?.perfil_plataforma_completo);
-            const faltaBasico = !perfOk && (!u?.genero || !u?.fecha_nacimiento);
-            const yaRegistradaEy = Boolean(
-                u?.plataformas_registradas?.empleateya ?? u?.plataformas_cuentas?.empleateya?.registrada
-            );
-            const faltaDoc =
-                esEmpleateYa &&
-                !yaRegistradaEy &&
-                (!usuarioTieneDocumento(u) || !u?.tipo_documento || !u?.nacionalidad);
-            return faltaBasico || faltaDoc;
-        };
-
-        if (!usuarioOverride && necesitaVerificarEnBd(usrAct) && typeof refrescarUsuario === "function") {
-            const usrFresco = await refrescarUsuario({ forzar: true });
-            if (usrFresco) {
-                usrAct = usrFresco;
-            }
-        }
-
-        const infoVac = { idOferta, urlOferta, urlPostular, puesto: Puesto, empresa: empresaNombre };
-        const uidDisparo = usrAct?.usuario_id || usuarioId;
-        const claveDisparo = obtenerClavesVacanteLocal(infoVac)[0];
-        const sigueEnVacanteDisparo = () => claveVacanteActivaRef.current === claveDisparo;
-        const publicarEstadoVacante = (parcial) => {
-            guardarEstadoEjecucionAuto(uidDisparo, infoVac, parcial);
-        };
-
-        // Bloquear re-ejecución si esta vacante ya se está automatizando (incluso tras cambiar de vacante y volver)
+        const uidActual = usuarioRef.current?.usuario_id || usuarioId;
+        const claveDisparo = obtenerClavesVacanteLocal(infoVacActual)[0];
         if (
-            estadoAuto === "running" ||
-            obtenerEstadoEjecucionAuto(uidDisparo, infoVac)?.estadoAuto === "running"
+            estaAutomatizando ||
+            obtenerEstadoEjecucionAuto(uidActual, infoVacActual)?.estadoAuto === "running"
         ) {
-            return;
-        }
-
-        if (!usrAct?.correo_vacantes) {
-            publicarEstadoVacante({
-                estadoAuto: "error",
-                mensajeAuto: "Debes vincular un correo para vacantes antes de aplicar automáticamente.",
+            setEstadoAuto("cancelled");
+            interrumpirAutomatizacionVacante({
+                infoVac: infoVacActual,
+                usuario: usuarioRef.current,
+                ejecAct: ejecucionCompartida,
             });
             return;
         }
-
-        if (necesitaVerificarEnBd(usrAct)) {
-            setGeneroInput(usrAct?.genero || "");
-            setFechaNacInput(usrAct?.fecha_nacimiento || "");
-            setTipoDocInput(usrAct?.tipo_documento || "Cédula");
-            setNumeroDocInput("");
-            setNacionalidadInput(usrAct?.nacionalidad || "DOMINICANA");
-            const msgPend = esEmpleateYa
-                ? "Para activar tu cuenta en Empléate Ya, indica tu género, fecha de nacimiento, documento (sin guiones) y nacionalidad."
-                : "Para activar tu perfil en TrabajosDiarios, indica tu género y fecha de nacimiento.";
-            publicarEstadoVacante({
-                estadoAuto: "error",
-                mensajeAuto: msgPend,
-                pideDatosPerfil: true,
-                pendienteEnviarReal: Boolean(enviarReal),
-            });
-            return;
-        }
-
-        const bloqueoActual = estadoVacanteBd?.bloqueada
-            ? estadoVacanteBd
-            : buscarEstadoLocalVacante(usrAct, infoVac);
-        if (bloqueoActual?.bloqueada) {
-            setEstadoVacanteBd(bloqueoActual);
-            setDisponibleAuto(false);
-            publicarEstadoVacante({
-                estadoAuto: bloqueoActual.postulada ? "done" : "error",
-                mensajeAuto: bloqueoActual.mensaje || "Esta vacante está bloqueada y no permite nuevos intentos.",
-                pideDatosPerfil: false,
-            });
-            return;
-        }
-
-        if (!enviarReal && disponibleAuto !== true) return;
-        const msgInicial = enviarReal
-            ? `Verificando cuenta y enviando postulación real con ${usrAct.correo_vacantes}...`
-            : `Verificando cuenta en la plataforma con ${usrAct.correo_vacantes}...`;
-        publicarEstadoVacante({
-            estadoAuto: "running",
-            mensajeAuto: msgInicial,
-            resultadoAuto: enviarReal ? resultadoAuto : null,
-            noCumpleRequisitosInfo: null,
-            pideDatosPerfil: false,
-            pendienteEnviarReal: false,
+        setEstadoAuto("running");
+        ejecutarAutomatizacionVacante({
+            infoVac: infoVacActual,
+            ofertaObj: ofertaSeleccionada,
+            usuario: usuarioRef.current,
+            setUsuario,
+            refrescarUsuario,
+            cvSeleccionado,
+            enviarReal: true,
+            disponibleAuto,
+            onBloqueoLocal: (estBloq) => {
+                cacheDisponibilidadAuto.set(`${uidActual || "anon"}|${idOferta}|${urlOferta}|${Puesto}|${empresaNombre}`, {
+                    disponible: false,
+                    estadoUsuario: estBloq,
+                });
+                if (claveVacanteActivaRef.current === claveDisparo) {
+                    setEstadoVacanteBd(estBloq);
+                    setDisponibleAuto(false);
+                }
+            },
         });
-
-        const cacheKey = `${usrAct?.usuario_id || "anon"}|${idOferta}|${urlOferta}|${Puesto}|${empresaNombre}`;
-        let jobIdLocal = "";
-
-        try {
-            const res = await postAplicarAutomatizacion(
-                {
-                    id_oferta: idOferta || undefined,
-                    url_oferta: urlOferta || undefined,
-                    url_postular: urlPostular || undefined,
-                    puesto: Puesto,
-                    empresa: empresaNombre,
-                    usuario_id: usrAct?.usuario_id || undefined,
-                    correo_vacantes: usrAct?.correo_vacantes || undefined,
-                    cv_id: cvSeleccionado && cvSeleccionado !== "automatico" ? String(cvSeleccionado) : "automatico",
-                    enviar: Boolean(enviarReal),
-                    test_campos_extra: false,
-                    headless: true
-                },
-                (statusMsg) => {
-                    publicarEstadoVacante({
-                        estadoAuto: "running",
-                        mensajeAuto: statusMsg,
-                    });
-                },
-                {
-                    onJobStarted: (startData) => {
-                        if (startData?.job_id) {
-                            jobIdLocal = String(startData.job_id);
-                            registrarJobPollerLocal(jobIdLocal);
-                            publicarEstadoVacante({
-                                estadoAuto: "running",
-                                jobId: jobIdLocal,
-                                vacante_key: startData.vacante_key || "",
-                            });
-                        }
-                    }
-                }
-            );
-
-            const estBdResp = res?.estado_vacante_bd || res?.resultado?.estado_vacante_bd || null;
-            if (estBdResp && usrAct?.usuario_id) {
-                guardarEstadoLocalVacante(usrAct.usuario_id, infoVac, estBdResp);
-                if (sigueEnVacanteDisparo()) {
-                    setEstadoVacanteBd(estBdResp);
-                }
-                if (estBdResp.bloqueada) {
-                    if (sigueEnVacanteDisparo()) {
-                        setDisponibleAuto(false);
-                    }
-                    cacheDisponibilidadAuto.set(cacheKey, { disponible: false, estadoUsuario: estBdResp });
-                }
-            }
-
-            if (res?.ok && res?.resultado) {
-                const post = res.resultado.resultado_postulacion || {};
-                const cuentaPlat = res.resultado.estado_cuenta_plataforma || res.estado_cuenta_plataforma || null;
-                const base = res.usedBase || "";
-                const capturas = (res.resultado.capturas_web || []).map((c) => ({
-                    ...c,
-                    fullUrl: `${base}${c.url}`
-                }));
-                let cuentaInfo = "";
-                if (cuentaPlat?.correo_usado) {
-                    if (cuentaPlat.reutilizo_estado_guardado) {
-                        cuentaInfo = `Sesión guardada reutilizada (${cuentaPlat.correo_usado})`;
-                    } else if (cuentaPlat.cuenta_creada) {
-                        cuentaInfo = `Cuenta nueva creada en ${nombrePortalUi} y guardada (${cuentaPlat.correo_usado})`;
-                    } else if (cuentaPlat.cuenta_existia) {
-                        cuentaInfo = `Cuenta existente verificada y guardada (${cuentaPlat.correo_usado})`;
-                    } else {
-                        cuentaInfo = `Correo usado: ${cuentaPlat.correo_usado}`;
-                    }
-                }
-
-                const fuePostulada = Boolean(post.enviado || post.ya_postulada || estBdResp?.postulada);
-                if (fuePostulada && usrAct?.usuario_id && !estBdResp) {
-                    const estExito = {
-                        vacante_key: obtenerClavesVacanteLocal(infoVac)[0],
-                        id_oferta: idOferta || "",
-                        bloqueada: true,
-                        postulada: true,
-                        imposible: false,
-                        intentos_fallidos: 0,
-                        motivo_codigo: "ya_postulada",
-                        mensaje: "Ya te postulaste con éxito a esta vacante."
-                    };
-                    guardarEstadoLocalVacante(usrAct.usuario_id, infoVac, estExito);
-                    if (sigueEnVacanteDisparo()) {
-                        setEstadoVacanteBd(estExito);
-                        setDisponibleAuto(false);
-                    }
-                    cacheDisponibilidadAuto.set(cacheKey, { disponible: false, estadoUsuario: estExito });
-                } else if (fuePostulada && sigueEnVacanteDisparo()) {
-                    setDisponibleAuto(false);
-                }
-
-                if (typeof setUsuario === "function" && (cuentaPlat || fuePostulada)) {
-                    setUsuario((prev) => {
-                        if (!prev) return prev;
-                        const aplicadasActuales = Array.isArray(prev.vacantes_aplicadas_ids)
-                            ? [...prev.vacantes_aplicadas_ids]
-                            : [];
-                        const idNuevo = estBdResp?.id_oferta || idOferta;
-                        if (fuePostulada && idNuevo && !aplicadasActuales.includes(String(idNuevo))) {
-                            aplicadasActuales.push(String(idNuevo));
-                        }
-                        return {
-                            ...prev,
-                            vacantes_aplicadas_ids: aplicadasActuales,
-                            plataformas_cuentas: cuentaPlat
-                                ? {
-                                    ...(prev.plataformas_cuentas || {}),
-                                    [portalKey]: {
-                                        ...(prev.plataformas_cuentas?.[portalKey] || {}),
-                                        ...cuentaPlat,
-                                        registrada: Boolean(cuentaPlat?.registrada ?? true)
-                                    }
-                                }
-                                : prev.plataformas_cuentas,
-                            plataformas_registradas: cuentaPlat
-                                ? {
-                                    ...(prev.plataformas_registradas || {}),
-                                    [portalKey]: Boolean(cuentaPlat?.registrada ?? true)
-                                }
-                                : prev.plataformas_registradas
-                        };
-                    });
-                }
-
-                const cvUsadoInfo = res?.cv_usado || res?.resultado?.cv_usado || null;
-                publicarEstadoVacante({
-                    estadoAuto: "done",
-                    jobId: "",
-                    pideDatosPerfil: false,
-                    noCumpleRequisitosInfo: null,
-                    resultadoAuto: {
-                        url: res.url_objetivo || post.vacante_url || urlOferta,
-                        enviado: fuePostulada,
-                        modo: post.modo || "",
-                        cuentaInfo,
-                        cvUsado: cvUsadoInfo,
-                        detalle:
-                            post.motivo_pausa ||
-                            (fuePostulada
-                                ? "Postulación enviada con éxito y registrada para evitar duplicados."
-                                : "Vista previa lista antes del envío."),
-                        capturaUrl: capturas[capturas.length - 1]?.fullUrl || ""
-                    },
-                    mensajeAuto: fuePostulada
-                        ? `Postulación enviada con éxito para "${post.titulo || Puesto}".`
-                        : `Prueba lista (pre-envío) en "${post.titulo || Puesto}".`,
-                });
-            } else if (res?.perfil_plataforma_pendiente || res?.resultado?.estado === "perfil_plataforma_pendiente") {
-                if (sigueEnVacanteDisparo()) {
-                    setGeneroInput(usrAct?.genero || "");
-                    setFechaNacInput(usrAct?.fecha_nacimiento || "");
-                    setTipoDocInput(usrAct?.tipo_documento || "Cédula");
-                    setNumeroDocInput("");
-                    setNacionalidadInput(usrAct?.nacionalidad || "DOMINICANA");
-                }
-                publicarEstadoVacante({
-                    estadoAuto: "error",
-                    jobId: "",
-                    pideDatosPerfil: true,
-                    pendienteEnviarReal: Boolean(enviarReal),
-                    mensajeAuto:
-                        res?.error ||
-                        res?.resultado?.detalle ||
-                        `Completa los datos requeridos para activar tu perfil en ${nombrePortalUi}.`,
-                });
-            } else if (res?.no_cumple_requisitos || res?.resultado?.no_cumple_requisitos || res?.resultado?.estado === "no_cumple_requisitos") {
-                const reqsList = Array.isArray(res?.requisitos_faltantes)
-                    ? res.requisitos_faltantes
-                    : (Array.isArray(res?.resultado?.requisitos_faltantes) ? res.resultado.requisitos_faltantes : []);
-                const cvUsado = res?.cv_usado || res?.resultado?.cv_usado || null;
-                publicarEstadoVacante({
-                    estadoAuto: "error",
-                    jobId: "",
-                    pideDatosPerfil: false,
-                    noCumpleRequisitosInfo: {
-                        requisitosFaltantes: reqsList,
-                        cvUsado,
-                    },
-                    mensajeAuto:
-                        res?.error ||
-                        res?.resultado?.detalle ||
-                        `Tu currículum actual aún no cumple todos los requisitos exigidos en ${nombrePortalUi}.`,
-                });
-            } else {
-                const cuentaPlatErr = res?.estado_cuenta_plataforma;
-                if (typeof setUsuario === "function" && cuentaPlatErr && (cuentaPlatErr.ya_registrado || cuentaPlatErr.registrada)) {
-                    setUsuario((prev) => {
-                        if (!prev) return prev;
-                        return {
-                            ...prev,
-                            plataformas_cuentas: {
-                                ...(prev.plataformas_cuentas || {}),
-                                [portalKey]: {
-                                    ...(prev.plataformas_cuentas?.[portalKey] || {}),
-                                    ...cuentaPlatErr,
-                                    registrada: true
-                                }
-                            },
-                            plataformas_registradas: {
-                                ...(prev.plataformas_registradas || {}),
-                                [portalKey]: true
-                            }
-                        };
-                    });
-                }
-                const msgErr = estBdResp?.mensaje || res?.error || "La automatización no pudo completar la postulación.";
-                publicarEstadoVacante({
-                    estadoAuto: "error",
-                    jobId: "",
-                    pideDatosPerfil: false,
-                    mensajeAuto: msgErr,
-                });
-                if (estBdResp?.bloqueada && sigueEnVacanteDisparo()) {
-                    setDisponibleAuto(false);
-                }
-            }
-        } catch (err) {
-            const msg = err?.message || "Error al ejecutar la automatización.";
-            const esEnCurso = err?.status === 409 && /automatizaci[oó]n en curso/i.test(msg);
-            if (esEnCurso) {
-                publicarEstadoVacante({
-                    estadoAuto: "running",
-                    mensajeAuto: msg,
-                });
-                if (uidDisparo) {
-                    sincronizarTrabajosActivosUsuario(uidDisparo);
-                }
-            } else {
-                publicarEstadoVacante({
-                    estadoAuto: "error",
-                    jobId: "",
-                    mensajeAuto: msg,
-                });
-                if (err?.status === 409 && usrAct?.usuario_id) {
-                    const esYaPost = /ya te postulaste/i.test(msg);
-                    const estBloq = {
-                        vacante_key: obtenerClavesVacanteLocal(infoVac)[0],
-                        id_oferta: idOferta || "",
-                        bloqueada: true,
-                        postulada: esYaPost,
-                        imposible: !esYaPost && /imposible/i.test(msg),
-                        intentos_fallidos: /2 intentos/i.test(msg) ? 2 : 0,
-                        motivo_codigo: esYaPost ? "ya_postulada" : "bloqueada",
-                        mensaje: msg
-                    };
-                    guardarEstadoLocalVacante(usrAct.usuario_id, infoVac, estBloq);
-                    if (sigueEnVacanteDisparo()) {
-                        setEstadoVacanteBd(estBloq);
-                        setDisponibleAuto(false);
-                    }
-                    cacheDisponibilidadAuto.set(cacheKey, { disponible: false, estadoUsuario: estBloq });
-                }
-            }
-        } finally {
-            if (jobIdLocal) {
-                liberarJobPollerLocal(jobIdLocal);
-            }
-        }
-    };
-
-    const handleAplicarAutomatizacion = () => {
-        if (
-            estadoAuto === "running" ||
-            obtenerEstadoEjecucionAuto(usuarioId, infoVacActual)?.estadoAuto === "running"
-        ) {
-            return;
-        }
-        setResultadoAuto(null);
-        ejecutarAplicacion(true);
-    };
-
-    const handleGuardarDatosPerfil = async (e) => {
-        e.preventDefault();
-        if (guardandoDatosPerfil || !usuario?.usuario_id) return;
-        const necesitaDoc = esEmpleateYa && !usuario?.tiene_numero_documento;
-        const numDocLimpio = (numeroDocInput || "").replace(/[\s-]+/g, "").trim();
-        if (!generoInput || !fechaNacInput) {
-            setEstadoAuto("error");
-            setMensajeAuto("Selecciona tu género y tu fecha de nacimiento.");
-            return;
-        }
-        if (esEmpleateYa && ((necesitaDoc && !numDocLimpio) || !nacionalidadInput.trim())) {
-            setEstadoAuto("error");
-            setMensajeAuto("Para Empléate Ya, indica tu tipo y número de documento (sin guiones) y nacionalidad.");
-            return;
-        }
-        setGuardandoDatosPerfil(true);
-        try {
-            const payloadDatos = {
-                genero: generoInput,
-                fechaNacimiento: fechaNacInput
-            };
-            if (esEmpleateYa) {
-                payloadDatos.tipoDocumento = tipoDocInput;
-                payloadDatos.nacionalidad = nacionalidadInput.trim().toUpperCase();
-                if (numDocLimpio) {
-                    payloadDatos.numeroDocumento = numDocLimpio;
-                }
-            }
-            const resp = await actualizarPerfilDatosUsuario(usuario.usuario_id, payloadDatos);
-            const uAct = resp?.usuario || {
-                ...usuario,
-                genero: generoInput,
-                fecha_nacimiento: fechaNacInput,
-                ...(esEmpleateYa
-                    ? {
-                        tipo_documento: tipoDocInput,
-                        nacionalidad: nacionalidadInput.trim().toUpperCase(),
-                        tiene_numero_documento: Boolean(usuario?.tiene_numero_documento || numDocLimpio)
-                    }
-                    : {})
-            };
-            if (typeof setUsuario === "function") {
-                setUsuario(uAct);
-            }
-            setPideDatosPerfil(false);
-            setGuardandoDatosPerfil(false);
-            await ejecutarAplicacion(pendienteEnviarReal, uAct);
-        } catch (err) {
-            setEstadoAuto("error");
-            setMensajeAuto(err?.message || "No se pudieron guardar tus datos.");
-            setGuardandoDatosPerfil(false);
-        }
     };
 
     // Origen unificado y sincronizado con el mapa grande
@@ -840,72 +514,106 @@ export default function Vacantes_screen({ ofertaSeleccionada, cvSeleccionado = "
                 <div className="Vacantes-Info-Container">
                     <div className="Vacantes-Header">
                         <h2 className="Vacantes-Title">{Puesto}</h2>
-                        <span className="Vacantes-Tag">{Modalidad || "No especifica"}</span>
+                        <div className="Vacantes-Header-Tags">
+                            {esVacanteNoExiste && (
+                                <span className="Vacantes-Tag is-expired" title={motivoNoExiste}>
+                                    <FiLock size={11} />
+                                    <span>Ya no existe</span>
+                                </span>
+                            )}
+                            <span className="Vacantes-Tag">{Modalidad || "No especifica"}</span>
+                        </div>
                     </div>
 
                     <div id="Vacantes-Apply-Container">
                         {estadoVacanteBd?.postulada ? <div></div> : <button
                             type="button"
                             id="Vacantes-Apply-Button"
-                            className="Vacantes-Apply-Btn btn-primary"
+                            className={`Vacantes-Apply-Btn ${esVacanteNoExiste ? "btn-blocked" : "btn-primary"}`}
                             onClick={handleAplicarManual}
-                            disabled={Boolean(estadoVacanteBd?.postulada)}
-                            title={estadoVacanteBd?.postulada ? "Ya te postulaste a esta vacante" : "Abrir vacante"}
+                            disabled={Boolean(estadoVacanteBd?.postulada || esVacanteNoExiste)}
+                            title={
+                                esVacanteNoExiste
+                                    ? motivoNoExiste
+                                    : estadoVacanteBd?.postulada
+                                        ? "Ya te postulaste a esta vacante"
+                                        : "Abrir vacante"
+                            }
                         >
-                            {estadoVacanteBd?.postulada && <FiCheck size={14} />}
-                            <span>{estadoVacanteBd?.postulada ? "Ya postulada" : "Aplicar"}</span>
+                            {esVacanteNoExiste ? <FiLock size={14} /> : estadoVacanteBd?.postulada && <FiCheck size={14} />}
+                            <span>
+                                {esVacanteNoExiste
+                                    ? "Vacante no disponible"
+                                    : estadoVacanteBd?.postulada
+                                        ? "Ya postulada"
+                                        : "Aplicar"}
+                            </span>
                         </button>}
                         <button
                             type="button"
                             id="Vacantes-AutoApply-Button"
-                            className="Vacantes-Apply-Btn btn-secondary"
+                            className={`Vacantes-Apply-Btn ${esVacanteNoExiste ? "btn-blocked" : estaAutomatizando ? "btn-cancelling" : "btn-secondary"}`}
                             onClick={handleAplicarAutomatizacion}
                             disabled={
+                                esVacanteNoExiste ||
                                 !estaAutenticado ||
-                                estadoAuto === "running" ||
-                                ejecucionCompartida?.estadoAuto === "running" ||
                                 Boolean(estadoVacanteBd?.bloqueada) ||
-                                (disponibleAuto !== true && ejecucionCompartida?.estadoAuto !== "running")
+                                (!estaAutomatizando && disponibleAuto !== true)
                             }
                             title={
-                                !estaAutenticado
-                                    ? "Regístrate o inicia sesión para poder automatizar vacantes"
-                                    : (estadoAuto === "running" || ejecucionCompartida?.estadoAuto === "running")
-                                        ? "Esta vacante ya se está automatizando en segundo plano"
-                                        : estadoVacanteBd?.bloqueada
-                                            ? estadoVacanteBd.mensaje || "Vacante bloqueada para nuevos intentos"
-                                            : disponibleAuto === false
-                                                ? "No disponible por el momento (solo vacantes de TrabajosDiarios o Empléate Ya)"
-                                                : faltaCedulaParaPlataforma
-                                                    ? "Automatización disponible (te pedirá tu cédula antes de enviar)"
-                                                    : "Automatizar postulación con IA"
+                                esVacanteNoExiste
+                                    ? motivoNoExiste
+                                    : !estaAutenticado
+                                        ? "Regístrate o inicia sesión para poder automatizar vacantes"
+                                        : estaAutomatizando
+                                            ? "Pulsa de nuevo para interrumpir la automatización en curso"
+                                            : estadoVacanteBd?.bloqueada
+                                                ? estadoVacanteBd.mensaje || "Vacante bloqueada para nuevos intentos"
+                                                : disponibleAuto === false
+                                                    ? "No disponible por el momento (solo vacantes de TrabajosDiarios, Empléate Ya, Chiripas, Computrabajo, Aldaba o Tu Empleo RD)"
+                                                    : faltaCedulaParaPlataforma
+                                                        ? "Automatización disponible (te pedirá tu cédula antes de enviar)"
+                                                        : "Automatizar postulación con IA"
                             }
                         >
-                            {!estaAutenticado ? (
+                            {esVacanteNoExiste ? (
+                                <FiLock size={13} color="#ef4444" />
+                            ) : !estaAutenticado ? (
                                 <FiLock size={13} />
                             ) : estadoVacanteBd?.postulada ? (
                                 <FiCheck size={14} color="#10b981" />
                             ) : estadoVacanteBd?.bloqueada ? (
                                 <FiSlash size={13} color="#ef4444" />
-                            ) : (
-                                (estadoAuto === "running" || ejecucionCompartida?.estadoAuto === "running") && <FiLoader size={14} className="vacantes-spin" />
-                            )}
+                            ) : estaAutomatizando ? (
+                                <FiLoader size={14} className="vacantes-spin" />
+                            ) : null}
                             <span>
-                                {!estaAutenticado
-                                    ? "Inicia sesion para automatizar"
-                                    : estadoVacanteBd?.postulada
-                                        ? "Ya postulada"
-                                        : estadoVacanteBd?.bloqueada
-                                            ? estadoVacanteBd.imposible
-                                                ? "No disponible"
-                                                : "Postulación bloqueada"
-                                            : (estadoAuto === "running" || ejecucionCompartida?.estadoAuto === "running")
-                                                ? "Automatizando..."
-                                                : disponibleAuto === false
+                                {esVacanteNoExiste
+                                    ? "Bloqueada (no existe)"
+                                    : !estaAutenticado
+                                        ? "Inicia sesion para automatizar"
+                                        : estadoVacanteBd?.postulada
+                                            ? "Ya postulada"
+                                            : estadoVacanteBd?.bloqueada
+                                                ? estadoVacanteBd.imposible
                                                     ? "No disponible"
-                                                    : disponibleAuto === null
-                                                        ? "Verificando..."
-                                                        : "Aplicar automatización"}
+                                                    : "Postulación bloqueada"
+                                                : estaAutomatizando
+                                                    ? (
+                                                        <span className="vacantes-btn-running-content">
+                                                            <span>Automatizando</span>
+                                                            <span className="vacantes-load-dots" aria-hidden="true">
+                                                                <span />
+                                                                <span />
+                                                                <span />
+                                                            </span>
+                                                        </span>
+                                                    )
+                                                    : disponibleAuto === false
+                                                        ? "No disponible"
+                                                        : disponibleAuto === null
+                                                            ? "Verificando..."
+                                                            : "Aplicar automatización"}
                             </span>
                         </button>
                         {estadoVacanteBd?.postulada && <button
@@ -914,327 +622,9 @@ export default function Vacantes_screen({ ofertaSeleccionada, cvSeleccionado = "
                             className="Vacantes-Apply-Btn btn-primary"
                             onClick={handleAplicarManual}
                         >
-                            <text>Ver seguimiento</text>
+                            <span>Ver seguimiento</span>
                         </button>}
                     </div>
-
-                    {pideDatosPerfil && (
-                        <div className="Vacantes-Auto-Status status-error" style={{ marginTop: "8px" }}>
-                            {mensajeAuto && (
-                                <div className="Vacantes-Auto-Status-Header">
-                                    <FiAlertCircle size={14} color="#ef4444" />
-                                    <span>{mensajeAuto}</span>
-                                </div>
-                            )}
-                            <form
-                                onSubmit={handleGuardarDatosPerfil}
-                                style={{
-                                    display: "flex",
-                                    flexWrap: "wrap",
-                                    gap: "8px",
-                                    alignItems: "center",
-                                    marginTop: "6px",
-                                    padding: "10px",
-                                    borderRadius: "8px",
-                                    backgroundColor: "var(--bg-tertiary)",
-                                    border: "1px solid var(--border-color)"
-                                }}
-                            >
-                                <select
-                                    aria-label="Género"
-                                    value={generoInput}
-                                    onChange={(e) => setGeneroInput(e.target.value)}
-                                    required
-                                    style={{
-                                        backgroundColor: "var(--bg-secondary)",
-                                        color: "var(--text-primary)",
-                                        border: "1px solid var(--border-color)",
-                                        borderRadius: "8px",
-                                        padding: "6px 10px",
-                                        fontSize: "12.5px"
-                                    }}
-                                >
-                                    <option value="">Género...</option>
-                                    <option value="Masculino">Masculino</option>
-                                    <option value="Femenino">Femenino</option>
-                                </select>
-                                <input
-                                    aria-label="Fecha de nacimiento"
-                                    type="date"
-                                    min="1955-01-01"
-                                    max="2010-12-31"
-                                    value={fechaNacInput}
-                                    onChange={(e) => setFechaNacInput(e.target.value)}
-                                    required
-                                    style={{
-                                        backgroundColor: "var(--bg-secondary)",
-                                        color: "var(--text-primary)",
-                                        border: "1px solid var(--border-color)",
-                                        borderRadius: "8px",
-                                        padding: "6px 10px",
-                                        fontSize: "12.5px"
-                                    }}
-                                />
-                                {esEmpleateYa && (
-                                    <>
-                                        <select
-                                            aria-label="Tipo de documento"
-                                            value={tipoDocInput}
-                                            onChange={(e) => setTipoDocInput(e.target.value)}
-                                            required
-                                            style={{
-                                                backgroundColor: "var(--bg-secondary)",
-                                                color: "var(--text-primary)",
-                                                border: "1px solid var(--border-color)",
-                                                borderRadius: "8px",
-                                                padding: "6px 10px",
-                                                fontSize: "12.5px"
-                                            }}
-                                        >
-                                            <option value="Cédula">Cédula</option>
-                                            <option value="Pasaporte">Pasaporte</option>
-                                        </select>
-                                        <input
-                                            aria-label="Número de documento"
-                                            type="text"
-                                            placeholder={usuario?.tiene_numero_documento ? `Guardado (${usuario.numero_documento_mascara || "***"})` : "Número sin guiones"}
-                                            maxLength={30}
-                                            value={numeroDocInput}
-                                            onChange={(e) => setNumeroDocInput(e.target.value.replace(/[\s-]+/g, ""))}
-                                            required={!usuario?.tiene_numero_documento}
-                                            style={{
-                                                backgroundColor: "var(--bg-secondary)",
-                                                color: "var(--text-primary)",
-                                                border: "1px solid var(--border-color)",
-                                                borderRadius: "8px",
-                                                padding: "6px 10px",
-                                                fontSize: "12.5px",
-                                                minWidth: "155px"
-                                            }}
-                                        />
-                                        <input
-                                            aria-label="Nacionalidad"
-                                            type="text"
-                                            placeholder="Nacionalidad (ej. DOMINICANA)"
-                                            maxLength={100}
-                                            value={nacionalidadInput}
-                                            onChange={(e) => setNacionalidadInput(e.target.value.toUpperCase())}
-                                            required
-                                            style={{
-                                                backgroundColor: "var(--bg-secondary)",
-                                                color: "var(--text-primary)",
-                                                border: "1px solid var(--border-color)",
-                                                borderRadius: "8px",
-                                                padding: "6px 10px",
-                                                fontSize: "12.5px",
-                                                minWidth: "145px"
-                                            }}
-                                        />
-                                    </>
-                                )}
-                                <button
-                                    type="submit"
-                                    className="Vacantes-Apply-Btn btn-primary"
-                                    disabled={guardandoDatosPerfil}
-                                    style={{ width: "auto", height: "32px", padding: "0 14px", fontSize: "12.5px" }}
-                                >
-                                    <FiCheck size={13} />
-                                    <span>{guardandoDatosPerfil ? "Guardando..." : "Guardar y continuar"}</span>
-                                </button>
-                            </form>
-                        </div>
-                    )}
-
-                    {estadoAuto !== "idle" && (
-                        <div className={`Vacantes-Auto-Status ${estadoAuto === "done" ? "status-ok" : estadoAuto === "error" ? "status-error" : ""}`}>
-                            <div className="Vacantes-Auto-Status-Header">
-                                {estadoAuto === "running" && <FiLoader size={14} className="vacantes-spin" />}
-                                {estadoAuto === "done" && <FiCheck size={14} color="#10b981" />}
-                                {estadoAuto === "error" && <FiAlertCircle size={14} color="#ef4444" />}
-                                <span>{mensajeAuto}</span>
-                            </div>
-                            {resultadoAuto?.cuentaInfo && (
-                                <span style={{ color: "var(--accent-color)", fontSize: "12px", fontWeight: 500 }}>
-                                    {resultadoAuto.cuentaInfo}
-                                </span>
-                            )}
-                            {resultadoAuto?.cvUsado?.cv_nombre && (
-                                <span style={{ color: "var(--text-secondary)", fontSize: "12px" }}>
-                                    {resultadoAuto.cvUsado.cv_alternativo_seleccionado
-                                        ? `CV afín elegido por IA: ${resultadoAuto.cvUsado.cv_nombre}`
-                                        : `CV usado: ${resultadoAuto.cvUsado.cv_nombre}`}
-                                </span>
-                            )}
-                            {resultadoAuto?.detalle && (
-                                <span style={{ color: "var(--text-secondary)" }}>{resultadoAuto.detalle}</span>
-                            )}
-                            {noCumpleRequisitosInfo && (
-                                <div
-                                    id="Vacantes-Curriculum-Area-Notice"
-                                    style={{
-                                        marginTop: "6px",
-                                        padding: "12px 14px",
-                                        borderRadius: "10px",
-                                        backgroundColor: "var(--bg-tertiary)",
-                                        border: "1px solid var(--border-color)",
-                                        display: "flex",
-                                        flexDirection: "column",
-                                        gap: "8px",
-                                        transition: "all 0.2s ease",
-                                    }}
-                                >
-                                    <div style={{ display: "flex", alignItems: "center", gap: "8px", color: "var(--text-primary)", fontSize: "13px", fontWeight: 600 }}>
-                                        <IoDocumentTextOutline size={15} color="var(--accent-color)" />
-                                        <span>Para esta vacante deberías crear un currículum sobre el área afín</span>
-                                    </div>
-                                    <span style={{ color: "var(--text-secondary)", fontSize: "12.5px", lineHeight: 1.45 }}>
-                                        Si ya tienes un currículum creado para esta área, al volver a intentar la IA seleccionará automáticamente el CV más afín y actualizará tu perfil en {nombrePortalUi} para que puedas postular.
-                                        {noCumpleRequisitosInfo.cvUsado?.cv_nombre
-                                            ? ` (CV evaluado ahora: ${noCumpleRequisitosInfo.cvUsado.cv_nombre})`
-                                            : ""}
-                                    </span>
-                                    {Array.isArray(noCumpleRequisitosInfo.requisitosFaltantes) && noCumpleRequisitosInfo.requisitosFaltantes.length > 0 && (
-                                        <ul style={{ margin: "2px 0 0 18px", padding: 0, color: "var(--text-primary)", fontSize: "12px", lineHeight: 1.45 }}>
-                                            {noCumpleRequisitosInfo.requisitosFaltantes.map((reqItem, idx) => (
-                                                <li key={idx}>{reqItem}</li>
-                                            ))}
-                                        </ul>
-                                    )}
-                                    <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "2px" }}>
-                                        <button
-                                            type="button"
-                                            id="Vacantes-Open-Curriculum-Btn"
-                                            className="Vacantes-Apply-Btn btn-primary"
-                                            style={{ width: "auto", height: "32px", padding: "0 14px", fontSize: "12.5px" }}
-                                            onClick={() => {
-                                                window.dispatchEvent(new CustomEvent("autoempleo:open-section", { detail: { section: "curriculum" } }));
-                                            }}
-                                        >
-                                            <IoDocumentTextOutline size={13} />
-                                            <span>Crear / elegir currículum afín</span>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            id="Vacantes-Retry-MultiCV-Btn"
-                                            className="Vacantes-Apply-Btn btn-secondary"
-                                            style={{
-                                                width: "auto",
-                                                height: "32px",
-                                                padding: "0 14px",
-                                                fontSize: "12.5px",
-                                                backgroundColor: "var(--bg-secondary)",
-                                                color: "var(--text-primary)",
-                                                border: "1px solid var(--border-color)",
-                                                borderRadius: "100px",
-                                            }}
-                                            onClick={() => ejecutarAplicacion(true)}
-                                        >
-                                            <FiRefreshCw size={13} />
-                                            <span>Reintentar con IA y mis CVs</span>
-                                        </button>
-                                    </div>
-                                </div>
-                            )}
-                            {estadoAuto === "done" &&
-                                resultadoAuto &&
-                                !resultadoAuto.enviado &&
-                                !estadoVacanteBd?.bloqueada && (
-                                    <div style={{ marginTop: "4px" }}>
-                                        <button
-                                            type="button"
-                                            id="Vacantes-Confirm-Real-Button"
-                                            className="Vacantes-Apply-Btn btn-primary"
-                                            style={{ width: "auto", height: "32px", padding: "0 14px", fontSize: "12.5px" }}
-                                            onClick={() => ejecutarAplicacion(true)}
-                                        >
-                                            <FiSend size={13} />
-                                            <span>Confirmar envío real</span>
-                                        </button>
-                                    </div>
-                                )}
-                            {pideDatosPerfil && (
-                                <form
-                                    onSubmit={handleGuardarDatosPerfil}
-                                    style={{
-                                        display: "flex",
-                                        flexWrap: "wrap",
-                                        gap: "8px",
-                                        alignItems: "center",
-                                        marginTop: "6px",
-                                        padding: "10px",
-                                        borderRadius: "8px",
-                                        backgroundColor: "var(--bg-tertiary)",
-                                        border: "1px solid var(--border-color)"
-                                    }}
-                                >
-                                    <select
-                                        aria-label="Género"
-                                        value={generoInput}
-                                        onChange={(e) => setGeneroInput(e.target.value)}
-                                        required
-                                        style={{
-                                            backgroundColor: "var(--bg-secondary)",
-                                            color: "var(--text-primary)",
-                                            border: "1px solid var(--border-color)",
-                                            borderRadius: "8px",
-                                            padding: "6px 10px",
-                                            fontSize: "12.5px"
-                                        }}
-                                    >
-                                        <option value="">Género...</option>
-                                        <option value="Masculino">Masculino</option>
-                                        <option value="Femenino">Femenino</option>
-                                    </select>
-                                    <input
-                                        aria-label="Fecha de nacimiento"
-                                        type="date"
-                                        min="1955-01-01"
-                                        max="2010-12-31"
-                                        value={fechaNacInput}
-                                        onChange={(e) => setFechaNacInput(e.target.value)}
-                                        required
-                                        style={{
-                                            backgroundColor: "var(--bg-secondary)",
-                                            color: "var(--text-primary)",
-                                            border: "1px solid var(--border-color)",
-                                            borderRadius: "8px",
-                                            padding: "6px 10px",
-                                            fontSize: "12.5px"
-                                        }}
-                                    />
-                                    <button
-                                        type="submit"
-                                        className="Vacantes-Apply-Btn btn-primary"
-                                        disabled={guardandoDatosPerfil}
-                                        style={{ width: "auto", height: "32px", padding: "0 14px", fontSize: "12.5px" }}
-                                    >
-                                        <FiCheck size={13} />
-                                        <span>{guardandoDatosPerfil ? "Guardando..." : "Guardar y continuar"}</span>
-                                    </button>
-                                </form>
-                            )}
-                            {(resultadoAuto?.url || resultadoAuto?.capturaUrl) && (
-                                <div className="Vacantes-Auto-Links">
-                                    {resultadoAuto.url && (
-                                        <a href={resultadoAuto.url} target="_blank" rel="noopener noreferrer">
-                                            <span>Abrir vacante</span>
-                                            <FiExternalLink size={12} />
-                                        </a>
-                                    )}
-                                    {resultadoAuto.capturaUrl && (
-                                        <a href={resultadoAuto.capturaUrl} target="_blank" rel="noopener noreferrer">
-                                            <span>
-                                                {resultadoAuto.enviado
-                                                    ? "Ver captura de confirmación"
-                                                    : "Ver captura pre-envío"}
-                                            </span>
-                                            <FiExternalLink size={12} />
-                                        </a>
-                                    )}
-                                </div>
-                            )}
-                        </div>
-                    )}
 
                     {/* Grid de Detalles Simétrico: 2 Columnas balanceadas con micro-tarjetas */}
                     <div className="Vacantes-Detail-Grid">

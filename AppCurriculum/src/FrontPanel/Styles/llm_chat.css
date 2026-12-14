@@ -1,28 +1,128 @@
 @import "./theme.css";
 
 .Chat-Container {
-    width: 50%;
-    height: 80vh;
+    width: min(680px, 92%);
+    height: calc(100vh - var(--header-height, 60px) - 24px);
+    max-height: 820px;
     display: flex;
     flex-direction: column;
-    background-color: var(--bg-primary);
-    /* Transparent/Theme bg */
+    background-color: var(--bg-secondary);
+    border: 1px solid var(--border-color);
     border-radius: 12px;
-    /* overflow: hidden; */
-    overflow-y: auto;
+    overflow: hidden;
     position: relative;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     font-style: normal;
-    margin-bottom: 20px;
+    margin-top: 10px;
+    margin-bottom: 14px;
+    box-sizing: border-box;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
 }
 
-/* Header Area (Optional) */
+/* Header Area */
 .Chat-Header {
-    padding: 15px 20px;
-    border-bottom: 1px solid var(--border-light);
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border-color);
+    background-color: var(--bg-tertiary);
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    flex-shrink: 0;
+}
+
+.Chat-Header-Left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.Chat-Back-Btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 100px;
+    border: 1px solid var(--border-color);
+    background-color: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    box-sizing: border-box;
+}
+
+.Chat-Back-Btn:hover {
+    background-color: var(--bg-hover);
+    border-color: var(--accent-color);
+}
+
+.Chat-Header-Controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.Chat-CV-Select {
+    height: 30px;
+    max-width: 175px;
+    padding: 0 8px;
+    border-radius: 8px;
+    border: 1px solid var(--border-color);
+    background-color: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: 12px;
+    font-weight: 500;
+    outline: none;
+    cursor: pointer;
+}
+
+.Chat-Limit-Pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 42px;
+    height: 28px;
+    padding: 0 9px;
+    border-radius: 12px;
+    border: 1px solid var(--border-color);
+    background-color: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: 12px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    cursor: help;
+}
+
+.Chat-Limit-Pill.is-active {
+    color: var(--accent-color);
+    border-color: var(--accent-color);
+}
+
+.Chat-Limit-Pill.is-full {
+    color: #ef4444;
+    border-color: #ef4444;
+}
+
+.Chat-Loading-Bubble {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13.5px;
+    font-style: italic;
+    color: var(--text-secondary);
+}
+
+.Chat-Input-Footer {
+    padding: 10px 14px;
+    border-top: 1px solid var(--border-color);
+    background-color: var(--bg-tertiary);
+    flex-shrink: 0;
+    box-sizing: border-box;
 }
 
 .Chat-Title {
@@ -179,5 +279,18 @@
     }
     50% {
         opacity: 0;
+    }
+}
+
+@media (max-width: 820px) {
+    .Chat-Container {
+        width: 96%;
+        height: calc(100dvh - var(--header-height, 52px) - 24px);
+        margin-bottom: 10px;
+    }
+
+    .Message-Bubble {
+        max-width: 90%;
+        font-size: 14px;
     }
 }

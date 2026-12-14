@@ -757,3 +757,25 @@
   }
 }
 
+@media (max-width: 820px) {
+  .CvEnviados-Shell {
+    padding: 12px 10px 24px 10px;
+    max-height: none;
+  }
+
+  .CvEnviados-ListsPanel {
+    flex-direction: column;
+  }
+
+  .CvEnviados-Sidebar,
+  .CvEnviados-DetailPanel {
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
+  }
+
+  .CvEnviados-MiniGrid {
+    grid-template-columns: 1fr;
+  }
+}
+

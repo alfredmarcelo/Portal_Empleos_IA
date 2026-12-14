@@ -11,7 +11,7 @@
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  --header-height: 50px;
+  --header-height: 40px;
 }
 
 a {
@@ -34,6 +34,17 @@ body {
   min-width: 320px;
   background-color: var(--bg-primary, #121212);
   color: var(--text-primary, #e9ecef);
+}
+
+@media (max-width: 820px) {
+  :root {
+    --header-height: 52px;
+  }
+
+  html,
+  body {
+    height: 100dvh;
+  }
 }
 
 h1 {

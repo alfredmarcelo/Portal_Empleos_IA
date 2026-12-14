@@ -580,7 +580,17 @@ async def _extraer_pagina_http(client: httpx.AsyncClient, url: str) -> Optional[
 
 async def _crear_contexto_playwright(p):
     """Inicializa navegador Chromium headless manteniendo su User-Agent nativo compatible con HTTP/2."""
-    browser = await p.chromium.launch(headless=True)
+    root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+    if root_dir not in sys.path:
+        sys.path.insert(0, root_dir)
+    try:
+        from Prueba_registrar_usuario import lanzar_chromium_seguro
+        browser = await lanzar_chromium_seguro(p, headless=True)
+    except Exception:
+        try:
+            browser = await p.chromium.launch(headless=True)
+        except Exception:
+            browser = await p.chromium.launch(headless=True, channel="chrome")
     context = await browser.new_context(locale="es-DO")
 
     async def _filtrar_recursos(route):

@@ -142,3 +142,65 @@ export function normalizarTelefono(telRaw) {
 
     return "Sin teléfono";
 }
+
+/**
+ * Normaliza un arreglo crudo de vacantes del backend en la estructura estándar `{ id, payload }`
+ * usada por las listas, mapas, vista de detalle y tarjetas del Chat IA.
+ */
+export function normalizarVacantesBackend(vacantesRaw = [], filtroFn = null) {
+    if (!Array.isArray(vacantesRaw) || vacantesRaw.length === 0) return [];
+
+    const normalizadas = vacantesRaw.map((v, index) => {
+        const p = v?.payload || v || {};
+        const puestoNorm = p.Puesto || p.puesto || "Puesto no especificado";
+        const sueldoNorm = normalizarSueldo(p.Sueldo_Texto || p.Sueldo, p.sueldo);
+        const empresaNorm = normalizarEmpresa(p.Nombre_Empresa || p.nombre_empresa || p.Empresa, puestoNorm);
+        const ubicacionNorm = normalizarUbicacion(p.Ubicacion || p.ubicacion || p.Direccion);
+        const horarioNorm = normalizarHorario(p.Horario || p.horario);
+        const telefonoNorm = normalizarTelefono(p.Telefono || p.Numero_Telefono || p.telefono || p.numero_telefono);
+
+        return {
+            id: v?.id || p.id_oferta || index + 1,
+            payload: {
+                id_oferta: p.id_oferta || v?.id || "",
+                portal: p.portal || "",
+                Puesto: puestoNorm,
+                Modalidad: p.Modalidad || p.modalidad || "Presencial",
+                Sueldo: sueldoNorm,
+                Sueldo_Texto: sueldoNorm,
+                Horario: horarioNorm,
+                Ubicacion: ubicacionNorm,
+                Descripcion: p.Descripcion || p.descripcion || "",
+                Beneficios: Array.isArray(p.Beneficios)
+                    ? p.Beneficios
+                    : (Array.isArray(p.beneficios) ? p.beneficios : ["Beneficios de ley"]),
+                Requisitos: p.Requisitos || p.requisitos || (
+                    Array.isArray(p.detalles?.requisitos_educativos)
+                        ? p.detalles.requisitos_educativos
+                        : (p.detalles?.requisitos_educativos ? [p.detalles.requisitos_educativos] : null)
+                ),
+                Direccion: p.Direccion || p.direccion || ubicacionNorm,
+                Nombre_Empresa: empresaNorm,
+                Telefono: telefonoNorm,
+                Numero_Telefono: telefonoNorm,
+                Email: p.Email || p.email || "No especificado",
+                URL: p.URL || p.url_oferta || p.url || "",
+                url_oferta: p.url_oferta || p.URL || p.url || "",
+                url_postular: p.url_postular || "",
+                no_existe: Boolean(p.no_existe),
+                bloqueada: Boolean(p.bloqueada || p.no_existe),
+                postulada: Boolean(p.postulada || p.ya_postulada),
+                motivo_no_existe: p.motivo_no_existe || "",
+                disponible_automatizacion: typeof p.disponible_automatizacion === "boolean" ? p.disponible_automatizacion : undefined,
+                requiere_cedula: typeof p.requiere_cedula === "boolean" ? p.requiere_cedula : undefined,
+                latitud: p.latitud ?? p.lat ?? null,
+                longitud: p.longitud ?? p.lng ?? p.lon ?? null,
+                ubicacion_exacta: typeof p.ubicacion_exacta === "boolean" ? p.ubicacion_exacta : undefined,
+                sector: p.sector || null,
+                fecha_publicacion: p.fecha_publicacion || p.fecha || p.Fecha || "Reciente"
+            }
+        };
+    });
+
+    return typeof filtroFn === "function" ? normalizadas.filter(filtroFn) : normalizadas;
+}

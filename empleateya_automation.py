@@ -1483,6 +1483,7 @@ async def asegurar_cuenta_y_sesion_empleateya(
         buscar_enlace_validacion_gmail_oauth,
         cargar_perfil_cv,
         detectar_bloqueo_antibot,
+        lanzar_chromium_seguro,
         obtener_ids_previos_td_oauth,
         obtener_o_crear_credencial_plataforma,
         obtener_paths_plataforma_usuario,
@@ -1812,7 +1813,7 @@ async def asegurar_cuenta_y_sesion_empleateya(
         return await _ejecutar_en_contexto(context_externo, page_externa)
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=headless)
+        browser = await lanzar_chromium_seguro(p, headless=headless)
         ctx_kwargs: Dict[str, Any] = {"locale": "es-DO", "viewport": {"width": 1280, "height": 900}}
         state_limpio = _preparar_storage_state_empleateya(state_path_final)
         if state_limpio is not None:
@@ -1970,7 +1971,7 @@ async def aplicar_vacante_empleateya(
     con Ollama local cuando `usar_ia_eligibles=True`), verifica elegibilidad y envía o prepara la postulación real.
     """
     from playwright.async_api import async_playwright
-    from Prueba_registrar_usuario import _capturar, _guardar_storage_state, _quitar_acentos, cargar_perfil_cv, obtener_paths_plataforma_usuario
+    from Prueba_registrar_usuario import _capturar, _guardar_storage_state, _quitar_acentos, cargar_perfil_cv, lanzar_chromium_seguro, obtener_paths_plataforma_usuario
 
     uid = (usuario_id or "default_user").strip() or "default_user"
     id_target = str(id_oferta or "").strip() or extraer_id_empleateya_url(url_vacante)
@@ -1978,7 +1979,7 @@ async def aplicar_vacante_empleateya(
     state_path_inicial, _ = obtener_paths_plataforma_usuario(uid, plataforma="empleateya")
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=headless)
+        browser = await lanzar_chromium_seguro(p, headless=headless)
         ctx_kwargs: Dict[str, Any] = {"locale": "es-DO", "viewport": {"width": 1280, "height": 900}}
         state_limpio_ini = _preparar_storage_state_empleateya(state_path_inicial)
         if state_limpio_ini is not None:
@@ -1994,6 +1995,8 @@ async def aplicar_vacante_empleateya(
             "estado": "",
             "faltantes": [],
             "no_cumple_requisitos": False,
+            "imposible": False,
+            "no_existe": False,
             "requisitos_faltantes": [],
             "cv_usado": None,
             "sesion_guardada": False,
@@ -2141,6 +2144,30 @@ async def aplicar_vacante_empleateya(
 
             if not seleccion or seleccion.get("idx", -1) < 0:
                 await _capturar(page, "ey_04_sin_resultados.png", salida)
+                if id_target and id_target.isdigit():
+                    info_api_ey = await page.evaluate("""async (pid) => {
+                        try {
+                            const r = await fetch(`/api/puestos/${pid}`);
+                            if (r.status === 404 || r.status === 410) return { inexistente: true, status: r.status };
+                            if (!r.ok) return { inexistente: false, status: r.status };
+                            const j = await r.json();
+                            if (j?.estado !== undefined && Number(j.estado) !== 341) return { inexistente: true, status: r.status, estado: j.estado };
+                            if (j?.cantidad !== undefined && Number(j.cantidad) <= 0) return { inexistente: true, status: r.status, cantidad: j.cantidad };
+                            const lr = await fetch('/api/puestos/?pageIndex=0&pageSize=1&filters=' + encodeURIComponent(JSON.stringify({id: Number(pid)})));
+                            if (lr.ok) {
+                                const lj = await lr.json();
+                                const inList = Array.isArray(lj?.data) && lj.data.length > 0;
+                                return { inexistente: !inList, status: r.status, estado: j?.estado };
+                            }
+                            return { inexistente: false, status: r.status, estado: j?.estado };
+                        } catch (e) { return { inexistente: false }; }
+                    }""", id_target)
+                    if (info_api_ey or {}).get("inexistente"):
+                        salida["no_existe"] = True
+                        salida["imposible"] = True
+                        salida["estado"] = "vacante_no_existe"
+                        salida["error"] = f"La vacante {id_target} ya no existe, cerró o se encuentra inactiva en Empléate Ya."
+                        return salida
                 salida["error"] = "No se encontraron vacantes disponibles en /candidatos/puestos para este criterio."
                 return salida
 
@@ -2254,7 +2281,13 @@ async def aplicar_vacante_empleateya(
                         "Crea o selecciona un currículum en AutoEmpleo orientado a esa área y vuelve a intentar."
                     )
                 else:
-                    salida["error"] = f"La vacante \"{puesto_mostrado}\" no acepta aplicaciones en Empléate Ya en este momento."
+                    if not (detalle_req or {}).get("tieneVacantes", True) or any(
+                        k in txt_low for k in ("ya no acepta aplicaciones", "puesto inactivo", "oferta cerrada", "expirada", "vencida")
+                    ):
+                        salida["no_existe"] = True
+                        salida["imposible"] = True
+                        salida["estado"] = "vacante_no_existe"
+                    salida["error"] = f"La vacante \"{puesto_mostrado}\" no acepta aplicaciones o cerró en Empléate Ya en este momento."
                 return salida
 
             if not enviar:

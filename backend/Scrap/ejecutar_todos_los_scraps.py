@@ -7,6 +7,7 @@ Ejecuta los scrapers oficiales de portales de empleo de República Dominicana:
   2. Tu Empleo RD (Scrap_TuEmpleoRD.py)
   3. Empléate Ya - Ministerio de Trabajo RD (Scrap_EmpleateYa.py)
   4. Chiripas RD (Scrap_Chiripas.py)
+  5. Computrabajo RD (Scrap_Computrabajo.py)
 
 Garantiza por defecto que:
   - Se extraen vacantes de TODAS las áreas y categorías laborales.
@@ -75,6 +76,18 @@ PORTALES = {
         "script": os.path.join(SCRAP_DIR, "Scrap_Chiripas.py"),
         "json": os.path.join(SCRAP_DIR, "vacantes_chiripas.json"),
         "paginas_default": 20
+    },
+    "computrabajo": {
+        "nombre": "Computrabajo RD",
+        "script": os.path.join(SCRAP_DIR, "Scrap_Computrabajo.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_computrabajo.json"),
+        "paginas_default": 15
+    },
+    "aldaba": {
+        "nombre": "Aldaba RD",
+        "script": os.path.join(SCRAP_DIR, "Scrap_Aldaba.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_aldaba.json"),
+        "paginas_default": 30
     }
 }
 
@@ -199,8 +212,8 @@ def ejecutar_enriquecimiento_contactos(
 
 def main():
     parser = argparse.ArgumentParser(description="Orquestador de Scrapers de Empleo en República Dominicana")
-    parser.add_argument("--portales", nargs="+", default=["trabajosdiarios", "tuempleord", "empleateya", "chiripas"],
-                        choices=["trabajosdiarios", "tuempleord", "empleateya", "chiripas", "todos"],
+    parser.add_argument("--portales", nargs="+", default=["trabajosdiarios", "tuempleord", "empleateya", "chiripas", "computrabajo", "aldaba"],
+                        choices=["trabajosdiarios", "tuempleord", "empleateya", "chiripas", "computrabajo", "aldaba", "todos"],
                         help="Portales a procesar (default: todos)")
     parser.add_argument("-d", "--dias", type=int, default=30, help="Antigüedad máxima en días (default: 30 días / 1 mes)")
     parser.add_argument("-p", "--paginas", type=int, default=None, help="Sobrescribir número de páginas para todos los scrapers")

@@ -67,8 +67,10 @@ PORTALES_Y_DOMINIOS_IGNORADOS_EMAIL = {
     "mt.gob.do",
     "ubicalord.com",
     "computrabajo.com",
+    "do.computrabajo.com",
     "computrabajo.com.do",
     "aldaba.com",
+    "www.aldaba.com",
     "indeed.com",
     "glassdoor.com",
     "linkedin.com",
@@ -820,6 +822,8 @@ def enriquecer_archivos_json(archivos: List[str], limite: Optional[int] = None):
 
 
 ARCHIVOS_POR_DEFECTO = [
+    "backend/Scrap/vacantes_aldaba.json",
+    "backend/Scrap/vacantes_computrabajo.json",
     "backend/Scrap/vacantes_chiripas.json",
     "backend/Scrap/vacantes_tuempleord.json",
     "backend/Scrap/vacantes_empleateya.json",

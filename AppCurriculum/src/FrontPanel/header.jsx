@@ -2,7 +2,8 @@ import React, { useState, useEffect, useRef } from "react";
 import "./Styles/header.css";
 import { IoSunnyOutline } from "react-icons/io5";
 import { SiRobotframework } from "react-icons/si";
-import { HiSun } from "react-icons/hi";
+import { HiOutlineX, HiSun } from "react-icons/hi";
+import { FiMenu } from "react-icons/fi";
 import { useTheme } from "./ThemeContext";
 import { useAuth } from "./AuthContext";
 import NavSections from "./Components/NavSections";
@@ -17,6 +18,7 @@ export default function Header({ currentPath = "/", onNavigate = null }) {
   const { mode, toggleMode } = useTheme();
   const { usuario, estaAutenticado, cerrarSesion } = useAuth();
   const [activeSection, setActiveSection] = useState(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const video1Ref = useRef(null);
   const video2Ref = useRef(null);
@@ -27,6 +29,7 @@ export default function Header({ currentPath = "/", onNavigate = null }) {
 
   const irARegistro = () => {
     setActiveSection(null);
+    setMobileMenuOpen(false);
     if (onNavigate) {
       onNavigate("/registro");
     } else {
@@ -36,6 +39,7 @@ export default function Header({ currentPath = "/", onNavigate = null }) {
   };
 
   const handleToggleSection = (sectionId) => {
+    setMobileMenuOpen(false);
     if (!estaAutenticado) {
       irARegistro();
       return;
@@ -59,14 +63,14 @@ export default function Header({ currentPath = "/", onNavigate = null }) {
           window.sessionStorage.removeItem("autoempleo_open_section");
           setActiveSection(pending);
         }
-      } catch {}
+      } catch { }
     }
     const onOpenSection = (e) => {
       const sec = e?.detail?.section;
       if (sec && estaAutenticado) {
         try {
           window.sessionStorage.removeItem("autoempleo_open_section");
-        } catch {}
+        } catch { }
         setActiveSection(sec);
       }
     };
@@ -79,15 +83,16 @@ export default function Header({ currentPath = "/", onNavigate = null }) {
       const headerEl = document.getElementById("Header");
       if (headerEl && !headerEl.contains(e.target)) {
         setActiveSection(null);
+        setMobileMenuOpen(false);
       }
     };
-    if (isExpanded) {
+    if (isExpanded || mobileMenuOpen) {
       document.addEventListener("mousedown", handleClickOutside);
     }
     return () => {
       document.removeEventListener("mousedown", handleClickOutside);
     };
-  }, [isExpanded]);
+  }, [isExpanded, mobileMenuOpen]);
 
   // Control de inicio temporizado para Video 1, Video 2 y Video 3
   useEffect(() => {
@@ -153,13 +158,14 @@ export default function Header({ currentPath = "/", onNavigate = null }) {
   }, [isExpanded]);
 
   return (
-    <div id="Header" className={isExpanded ? "expanded" : ""}>
+    <div id="Header" className={`${isExpanded ? "expanded" : ""} ${mobileMenuOpen && !isExpanded ? "mobile-menu-open" : ""}`.trim()}>
       <div id="Header-Top-Bar">
         <div className="Header-Logo-container">
           <div
             id="Logo"
             onClick={() => {
               setActiveSection(null);
+              setMobileMenuOpen(false);
               if (onNavigate && currentPath !== "/") {
                 onNavigate("/");
               }
@@ -168,12 +174,13 @@ export default function Header({ currentPath = "/", onNavigate = null }) {
             style={{ cursor: "pointer" }}
             title="AUTOEMPLEO"
           >
-            <SiRobotframework size={25} color="var(--bg-primary)" />
+            <SiRobotframework size={20} color="var(--bg-primary)" />
           </div>
           <div
             id="NombreDePagina"
             onClick={() => {
               setActiveSection(null);
+              setMobileMenuOpen(false);
               if (onNavigate && currentPath !== "/") {
                 onNavigate("/");
               }
@@ -202,12 +209,14 @@ export default function Header({ currentPath = "/", onNavigate = null }) {
                 style={{ fontSize: "15px", cursor: "pointer" }}
                 onClick={() => {
                   setActiveSection(null);
+                  setMobileMenuOpen(false);
                   cerrarSesion();
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
                     setActiveSection(null);
+                    setMobileMenuOpen(false);
                     cerrarSesion();
                   }
                 }}
@@ -250,7 +259,61 @@ export default function Header({ currentPath = "/", onNavigate = null }) {
             </>
           )}
         </div>
+        <button
+          type="button"
+          id="Header-Mobile-Toggle"
+          onClick={() => {
+            if (isExpanded) {
+              setActiveSection(null);
+              setMobileMenuOpen(false);
+            } else {
+              setMobileMenuOpen((prev) => !prev);
+            }
+          }}
+          aria-label={isExpanded ? "Cerrar vista" : mobileMenuOpen ? "Cerrar menú" : "Abrir menú"}
+          title={isExpanded ? "Cerrar vista" : mobileMenuOpen ? "Cerrar menú" : "Menú"}
+        >
+          {isExpanded || mobileMenuOpen ? <HiOutlineX size={20} /> : <FiMenu size={20} />}
+        </button>
       </div>
+      {mobileMenuOpen && !isExpanded && (
+        <div id="Header-Mobile-Dropdown">
+          <NavSections
+            activeSection={activeSection}
+            onSelectSection={handleToggleSection}
+            isAuthenticated={estaAutenticado}
+          />
+          <div className="Header-Mobile-Account">
+            {estaAutenticado ? (
+              <>
+                <span className="Header-Mobile-User">
+                  {usuario?.nombre || usuario?.correo_personal || "Mi cuenta"}
+                </span>
+                <button
+                  type="button"
+                  className="Header-Mobile-Action"
+                  onClick={() => {
+                    setActiveSection(null);
+                    setMobileMenuOpen(false);
+                    cerrarSesion();
+                  }}
+                >
+                  Cerrar sesión
+                </button>
+              </>
+            ) : (
+              <>
+                <button type="button" className="Header-Mobile-Action" onClick={irARegistro}>
+                  Iniciar Sesión
+                </button>
+                <button type="button" className="Header-Mobile-Action is-primary" onClick={irARegistro}>
+                  Registrarse
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
       <div id="Header-Expanded-Content">
         {/* <FrameAnimation isPlaying={isExpanded} fps={31} className="Header-Image" /> */}
         <video
