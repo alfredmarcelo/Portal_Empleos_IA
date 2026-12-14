@@ -1,0 +1,14 @@
+{
+  "metadata": {
+    "portal": "ReLomote",
+    "url_origen": "https://relomote.com/remote-jobs/dominican-republic",
+    "fecha_scraping": "2026-12-14T15:07:03.671135",
+    "total_vacantes": 0,
+    "filtros": {
+      "dias_max": 30,
+      "max_paginas": 2,
+      "provincia": null
+    }
+  },
+  "vacantes": []
+}

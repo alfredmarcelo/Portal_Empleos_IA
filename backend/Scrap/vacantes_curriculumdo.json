@@ -1,0 +1,130 @@
+{
+  "metadata": {
+    "portal": "Curriculum.do",
+    "url_origen": "https://www.curriculum.do/empleos",
+    "fecha_scraping": "2026-12-14T15:09:01.700414",
+    "total_vacantes": 2,
+    "filtros": {
+      "dias_max": 30,
+      "max_paginas": 1,
+      "provincia": "todas"
+    }
+  },
+  "vacantes": [
+    {
+      "id_oferta": "curriculumdo_f17e91",
+      "puesto": "Auxiliar de Almacén",
+      "empresa": "D ELEGANT LOPEZ",
+      "ubicacion": "Santo Domingo",
+      "provincia": "Santo Domingo",
+      "ciudad": "Santo Domingo",
+      "pais": "República Dominicana",
+      "modalidad": "Presencial",
+      "horario": "Tiempo Completo",
+      "salario_mostrado": "RD$ 15,000 - 20,000",
+      "sueldo": 20000,
+      "sexo": "No especificado",
+      "telefono": "No especificado",
+      "email": "No especificado",
+      "requisitos": [
+        "Buscamos un Auxiliar de Almacén con experiencia  en recepción, organizacion y despacho de mercancía. Ayudar a mantener el orden y control de existencias en nuestras instalaciones.",
+        "Recibir, verificar y registrar mercancía entrante en el sistema",
+        "Organizar y clasificar productos en estanterías según códigos y referencias",
+        "Preparar y despachar pedidos conforme a órdenes de compra",
+        "Realizar conteos de inventario y reportar discrepancias",
+        "Mantener limpieza y orden en el área de almacén",
+        "Mínimo 1 año de experiencia en almacén o logística",
+        "Residir en Santo Domingo Este"
+      ],
+      "beneficios": [],
+      "etiquetas": [
+        "Presencial",
+        "Santo Domingo"
+      ],
+      "palabras_clave": [
+        "presencial",
+        "santo domingo"
+      ],
+      "resumen_corto": "Buscamos un Auxiliar de Almacén con experiencia en recepción, organizacion y despacho de mercancía. Ayudar a mantener el orden y control de existencias en nuestras instalaciones. Responsabilidades: • Recibir, verificar y registrar mercancía entrante en el sistema • Organizar y clasificar productos en estanterías seg...",
+      "descripcion": "Buscamos un Auxiliar de Almacén con experiencia  en recepción, organizacion y despacho de mercancía. Ayudar a mantener el orden y control de existencias en nuestras instalaciones.\n\nResponsabilidades:\n• Recibir, verificar y registrar mercancía entrante en el sistema\n• Organizar y clasificar productos en estanterías según códigos y referencias\n• Preparar y despachar pedidos conforme a órdenes de compra\n• Realizar conteos de inventario y reportar discrepancias\n• Mantener limpieza y orden en el área de almacén\n\nImprescindibles:\n• Mínimo 1 año de experiencia en almacén o logística\n• Residir en Santo Domingo Este\n• Capacidad de lectura y manejo de sistemas básicos\n\nDeseables:\n• Disponibilidad para trabajar en diferentes turnos\n\nBeneficios:\n• Salario competitivo según experiencia\n• Seguro médico ARS\n• Jornada laboral de 8 horas\n\nHorario: Lunes a Sabados, 9:00 AM - 6:00 PM",
+      "fecha_publicacion": "2026-12-10",
+      "url_oferta": "https://www.curriculum.do/empleos/auxiliar-de-almacen-santo-domingo-f17e91",
+      "url_postular": "https://www.curriculum.do/empleos/auxiliar-de-almacen-santo-domingo-f17e91",
+      "portal": "Curriculum.do",
+      "detalles": {
+        "fecha_expiracion": "2027-01-09",
+        "url_postular_portal": "https://www.curriculum.do/empleos/auxiliar-de-almacen-santo-domingo-f17e91",
+        "descripcion_completa": "Buscamos un Auxiliar de Almacén con experiencia  en recepción, organizacion y despacho de mercancía. Ayudar a mantener el orden y control de existencias en nuestras instalaciones.\n\nResponsabilidades:\n• Recibir, verificar y registrar mercancía entrante en el sistema\n• Organizar y clasificar productos en estanterías según códigos y referencias\n• Preparar y despachar pedidos conforme a órdenes de compra\n• Realizar conteos de inventario y reportar discrepancias\n• Mantener limpieza y orden en el área de almacén\n\nImprescindibles:\n• Mínimo 1 año de experiencia en almacén o logística\n• Residir en Santo Domingo Este\n• Capacidad de lectura y manejo de sistemas básicos\n\nDeseables:\n• Disponibilidad para trabajar en diferentes turnos\n\nBeneficios:\n• Salario competitivo según experiencia\n• Seguro médico ARS\n• Jornada laboral de 8 horas\n\nHorario: Lunes a Sabados, 9:00 AM - 6:00 PM",
+        "contrato": "Tiempo Completo",
+        "industria": "General",
+        "area": "General",
+        "direccion": "Santo Domingo",
+        "persona_contacto": "No especificado",
+        "desglose_salarial": "RD$ 15,000 - 20,000",
+        "requisitos_educativos": "No especificado"
+      },
+      "formato_sueldo": "RD$ 15,000 - 20,000",
+      "formato_empresa": "D Elegant Lopez",
+      "formato_ubicacion": "Santo Domingo",
+      "formato_horario": "Tiempo Completo",
+      "formato_telefono": "Sin teléfono",
+      "formato_distancia": "Desconocida",
+      "normalizado_con_ia": false
+    },
+    {
+      "id_oferta": "curriculumdo_535203",
+      "puesto": "Instalador estructuras metalicas",
+      "empresa": "FADL Servicios",
+      "ubicacion": "Santiago",
+      "provincia": "Santiago",
+      "ciudad": "Santiago",
+      "pais": "República Dominicana",
+      "modalidad": "Presencial",
+      "horario": "Tiempo Completo",
+      "salario_mostrado": "A convenir",
+      "sueldo": 0,
+      "sexo": "No especificado",
+      "telefono": "No especificado",
+      "email": "No especificado",
+      "requisitos": [
+        "Experiencia laboral",
+        "proyectos realizados",
+        "Certificacion del cliente"
+      ],
+      "beneficios": [],
+      "etiquetas": [
+        "Presencial",
+        "Santiago"
+      ],
+      "palabras_clave": [
+        "presencial",
+        "santiago"
+      ],
+      "resumen_corto": "Instalacion de trameria industrial Imprescindibles: • Experiencia laboral • proyectos realizados • Certificacion del cliente Horario: 8 am 5 pm",
+      "descripcion": "Instalacion de trameria industrial\n\nImprescindibles:\n• Experiencia laboral\n• proyectos realizados\n• Certificacion del cliente\n\nHorario: 8 am  5 pm",
+      "fecha_publicacion": "2026-12-09",
+      "url_oferta": "https://www.curriculum.do/empleos/instalador-estructuras-metalicas-santiago-535203",
+      "url_postular": "https://www.curriculum.do/empleos/instalador-estructuras-metalicas-santiago-535203",
+      "portal": "Curriculum.do",
+      "detalles": {
+        "fecha_expiracion": "2027-01-08",
+        "url_postular_portal": "https://www.curriculum.do/empleos/instalador-estructuras-metalicas-santiago-535203",
+        "descripcion_completa": "Instalacion de trameria industrial\n\nImprescindibles:\n• Experiencia laboral\n• proyectos realizados\n• Certificacion del cliente\n\nHorario: 8 am  5 pm",
+        "contrato": "Tiempo Completo",
+        "industria": "General",
+        "area": "General",
+        "direccion": "Santiago",
+        "persona_contacto": "No especificado",
+        "desglose_salarial": "A convenir",
+        "requisitos_educativos": "No especificado"
+      },
+      "formato_sueldo": "A convenir",
+      "formato_empresa": "FADL Servicios",
+      "formato_ubicacion": "Santiago",
+      "formato_horario": "Tiempo Completo",
+      "formato_telefono": "Sin teléfono",
+      "formato_distancia": "Desconocida",
+      "normalizado_con_ia": false
+    }
+  ]
+}

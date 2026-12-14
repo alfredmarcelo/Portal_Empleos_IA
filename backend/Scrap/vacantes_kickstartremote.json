@@ -1,0 +1,135 @@
+{
+  "metadata": {
+    "portal": "Kickstart Remote",
+    "url_origen": "https://kickstartremote.com",
+    "fecha_scraping": "2026-12-14T15:05:07.235349",
+    "total_vacantes": 2,
+    "filtros": {
+      "dias_max": 30,
+      "max_paginas": 3,
+      "provincia": null
+    }
+  },
+  "vacantes": [
+    {
+      "id_oferta": "kickstart_1351",
+      "puesto": "Machine Learning Engineer",
+      "empresa": "Scopic",
+      "ubicacion": "Remoto (LATAM)",
+      "provincia": "Remoto",
+      "ciudad": "LATAM/Worldwide",
+      "pais": "Remoto (LATAM / Worldwide)",
+      "modalidad": "Remoto",
+      "horario": "Tiempo Completo",
+      "salario_mostrado": "A convenir",
+      "sueldo": 0,
+      "sexo": "No especificado",
+      "telefono": "No especificado",
+      "email": "No especificado",
+      "requisitos": [
+        "Design, build, and run AI/ML services and cloud pipelines from data preparation and training through deployment, monitoring, and cost control",
+        "Build LLM-powered applications and agents using models from Anthropic, OpenAI, Google, and AWS Bedrock",
+        "Develop RAG, tool use, MCP servers, multi-agent workflows, structured outputs, and guardrails",
+        "Build multimodal AI features including real-time voice agents, document understanding, OCR, PDF parsing, and computer vision",
+        "Train, fine-tune, and evaluate custom models and select approaches based on quality, latency, cost, and data privacy",
+        "Establish evaluations, regression tests, tracing, and production monitoring for quality, drift, and cost",
+        "Use AI coding agents daily and review, test, and verify their output",
+        "Translate client needs into technical plans, estimate effort, explain trade-offs, and report results"
+      ],
+      "beneficios": [],
+      "etiquetas": [
+        "Remoto",
+        "Remoto (LATAM)"
+      ],
+      "palabras_clave": [
+        "remoto",
+        "remoto (latam)"
+      ],
+      "resumen_corto": "• Design, build, and run AI/ML services and cloud pipelines from data preparation and training through deployment, monitoring, and cost control • Build LLM-powered applications and agents using models from Anthropic, OpenAI, Google, and AWS Bedrock • Develop RAG, tool use, MCP servers, multi-agent workflows, structu...",
+      "descripcion": "• Design, build, and run AI/ML services and cloud pipelines from data preparation and training through deployment, monitoring, and cost control\n• Build LLM-powered applications and agents using models from Anthropic, OpenAI, Google, and AWS Bedrock\n• Develop RAG, tool use, MCP servers, multi-agent workflows, structured outputs, and guardrails\n• Build multimodal AI features including real-time voice agents, document understanding, OCR, PDF parsing, and computer vision\n• Train, fine-tune, and evaluate custom models and select approaches based on quality, latency, cost, and data privacy\n• Establish evaluations, regression tests, tracing, and production monitoring for quality, drift, and cost\n• Use AI coding agents daily and review, test, and verify their output\n• Translate client needs into technical plans, estimate effort, explain trade-offs, and report results\n• Contribute to R&D by testing new models, frameworks, and platforms\n• Resolve issues on mission-critical production systems and own systems through build, deployment, and operation",
+      "fecha_publicacion": "2026-12-14",
+      "url_oferta": "https://kickstartremote.com/remote-jobs/machine-learning-engineer-worldwide-remote-2-1351",
+      "url_postular": "https://kickstartremote.com/remote-jobs/machine-learning-engineer-worldwide-remote-2-1351",
+      "portal": "Kickstart Remote",
+      "detalles": {
+        "fecha_expiracion": "2027-02-12",
+        "url_postular_portal": "https://kickstartremote.com/remote-jobs/machine-learning-engineer-worldwide-remote-2-1351",
+        "descripcion_completa": "• Design, build, and run AI/ML services and cloud pipelines from data preparation and training through deployment, monitoring, and cost control\n• Build LLM-powered applications and agents using models from Anthropic, OpenAI, Google, and AWS Bedrock\n• Develop RAG, tool use, MCP servers, multi-agent workflows, structured outputs, and guardrails\n• Build multimodal AI features including real-time voice agents, document understanding, OCR, PDF parsing, and computer vision\n• Train, fine-tune, and evaluate custom models and select approaches based on quality, latency, cost, and data privacy\n• Establish evaluations, regression tests, tracing, and production monitoring for quality, drift, and cost\n• Use AI coding agents daily and review, test, and verify their output\n• Translate client needs into technical plans, estimate effort, explain trade-offs, and report results\n• Contribute to R&D by testing new models, frameworks, and platforms\n• Resolve issues on mission-critical production systems and own systems through build, deployment, and operation",
+        "contrato": "Tiempo Completo",
+        "industria": "General",
+        "area": "General",
+        "direccion": "Remoto (LATAM)",
+        "persona_contacto": "No especificado",
+        "desglose_salarial": "A convenir",
+        "requisitos_educativos": "No especificado"
+      },
+      "formato_sueldo": "A convenir",
+      "formato_empresa": "Scopic",
+      "formato_ubicacion": "Remoto (LATAM)",
+      "formato_horario": "Tiempo Completo",
+      "formato_telefono": "Sin teléfono",
+      "formato_distancia": "En línea",
+      "normalizado_con_ia": false
+    },
+    {
+      "id_oferta": "kickstart_7840",
+      "puesto": "Director of SEO",
+      "empresa": "Powered by Search",
+      "ubicacion": "Remoto (LATAM)",
+      "provincia": "Remoto",
+      "ciudad": "LATAM/Worldwide",
+      "pais": "Remoto (LATAM / Worldwide)",
+      "modalidad": "Remoto",
+      "horario": "Tiempo Completo",
+      "salario_mostrado": "A convenir",
+      "sueldo": 0,
+      "sexo": "No especificado",
+      "telefono": "No especificado",
+      "email": "No especificado",
+      "requisitos": [
+        "Own the vision, performance, and revenue impact of the SEO department across traditional organic search and AI search visibility",
+        "Protect and improve net revenue retention (NRR)",
+        "Grow revenue within the existing SEO client base",
+        "Ensure the SEO service is best-in-class, scalable, and defensible as search shifts toward AI-driven discovery",
+        "Build, coach, and hold accountable a team of senior SEO experts",
+        "Manage 4–6 direct reports and report to the VP, Operations",
+        "Identify churn risk and lead corrective action",
+        "Own expansion strategy across the SEO client portfolio"
+      ],
+      "beneficios": [],
+      "etiquetas": [
+        "Remoto",
+        "Remoto (LATAM)"
+      ],
+      "palabras_clave": [
+        "remoto",
+        "remoto (latam)"
+      ],
+      "resumen_corto": "• Own the vision, performance, and revenue impact of the SEO department across traditional organic search and AI search visibility • Protect and improve net revenue retention (NRR) • Grow revenue within the existing SEO client base • Ensure the SEO service is best-in-class, scalable, and defensible as search shifts...",
+      "descripcion": "• Own the vision, performance, and revenue impact of the SEO department across traditional organic search and AI search visibility\n• Protect and improve net revenue retention (NRR)\n• Grow revenue within the existing SEO client base\n• Ensure the SEO service is best-in-class, scalable, and defensible as search shifts toward AI-driven discovery\n• Build, coach, and hold accountable a team of senior SEO experts\n• Manage 4–6 direct reports and report to the VP, Operations\n• Identify churn risk and lead corrective action\n• Own expansion strategy across the SEO client portfolio\n• Identify, forecast, and influence revenue growth opportunities within existing accounts\n• Define and own the long-term vision for SEO and AI Search\n• Translate the vision into quarterly priorities, KPIs, and execution plans\n• Evolve SEO offerings across technical SEO, content strategy, authority building, and AI search / LLM visibility\n• Maintain senior relationships with CMOs, VPs of Marketing, and Revenue leaders\n• Advise clients on SEO performance in the context of pipeline, revenue, and business impact\n• Hire, develop, and retain SEO leaders\n• Coach high performers and manage underperformance\n• Create career paths, expectations, and accountability across the department\n• Own departmental P&L forecasting, capacity planning, prioritization, quality control, and performance standards\n• Use data to guide decisions, investments, and trade-offs",
+      "fecha_publicacion": "2026-12-14",
+      "url_oferta": "https://kickstartremote.com/remote-jobs/director-of-seo-worldwide-remote-7840",
+      "url_postular": "https://kickstartremote.com/remote-jobs/director-of-seo-worldwide-remote-7840",
+      "portal": "Kickstart Remote",
+      "detalles": {
+        "fecha_expiracion": "2027-02-12",
+        "url_postular_portal": "https://kickstartremote.com/remote-jobs/director-of-seo-worldwide-remote-7840",
+        "descripcion_completa": "• Own the vision, performance, and revenue impact of the SEO department across traditional organic search and AI search visibility\n• Protect and improve net revenue retention (NRR)\n• Grow revenue within the existing SEO client base\n• Ensure the SEO service is best-in-class, scalable, and defensible as search shifts toward AI-driven discovery\n• Build, coach, and hold accountable a team of senior SEO experts\n• Manage 4–6 direct reports and report to the VP, Operations\n• Identify churn risk and lead corrective action\n• Own expansion strategy across the SEO client portfolio\n• Identify, forecast, and influence revenue growth opportunities within existing accounts\n• Define and own the long-term vision for SEO and AI Search\n• Translate the vision into quarterly priorities, KPIs, and execution plans\n• Evolve SEO offerings across technical SEO, content strategy, authority building, and AI search / LLM visibility\n• Maintain senior relationships with CMOs, VPs of Marketing, and Revenue leaders\n• Advise clients on SEO performance in the context of pipeline, revenue, and business impact\n• Hire, develop, and retain SEO leaders\n• Coach high performers and manage underperformance\n• Create career paths, expectations, and accountability across the department\n• Own departmental P&L forecasting, capacity planning, prioritization, quality control, and performance standards\n• Use data to guide decisions, investments, and trade-offs",
+        "contrato": "Tiempo Completo",
+        "industria": "General",
+        "area": "General",
+        "direccion": "Remoto (LATAM)",
+        "persona_contacto": "No especificado",
+        "desglose_salarial": "A convenir",
+        "requisitos_educativos": "No especificado"
+      },
+      "formato_sueldo": "A convenir",
+      "formato_empresa": "Powered By Search",
+      "formato_ubicacion": "Remoto (LATAM)",
+      "formato_horario": "Tiempo Completo",
+      "formato_telefono": "Sin teléfono",
+      "formato_distancia": "En línea",
+      "normalizado_con_ia": false
+    }
+  ]
+}

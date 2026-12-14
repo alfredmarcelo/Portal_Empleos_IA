@@ -1,0 +1,174 @@
+{
+  "metadata": {
+    "portal": "Empleos.Net RD",
+    "url_origen": "https://empleos.net/area/ventas/pais/republica_dominicana",
+    "fecha_scraping": "2026-12-14T15:04:00.691646",
+    "total_vacantes": 3,
+    "filtros": {
+      "dias_max": 30,
+      "max_paginas": 1,
+      "provincia": null
+    }
+  },
+  "vacantes": [
+    {
+      "id_oferta": "empleosnet_378870",
+      "puesto": "Asistente Ejecutiva",
+      "empresa": "P&P Team",
+      "ubicacion": "Santo Domingo, Santo Domingo",
+      "provincia": "Santo Domingo",
+      "ciudad": "Santo Domingo",
+      "pais": "República Dominicana",
+      "modalidad": "Presencial",
+      "horario": "Tiempo Completo",
+      "salario_mostrado": "RD$ 80,000",
+      "sueldo": 80000,
+      "sexo": "No especificado",
+      "telefono": "No especificado",
+      "email": "No especificado",
+      "requisitos": [
+        "Lic. en administraci�n de empresas o carreras afines. Maestr�a en Gesti�n Educativa o Proyectos. Ingl�s intermedio. Conocimiento t�cnico en: Gobernanza universitaria, normativa y planificaci�n estrat�gica. Protocolo, relaciones interinstitucionales y cooperaci�n acad�mica. Gesti�n administrativa, financiera y documental. Microsoft Office y herramientas colaborativas. Expresi�n oral y escrita."
+      ],
+      "beneficios": [],
+      "etiquetas": [
+        "Presencial",
+        "Santo Domingo"
+      ],
+      "palabras_clave": [
+        "presencial",
+        "santo domingo"
+      ],
+      "resumen_corto": "Funciones del puesto: Responsable de la representaci�n institucional ante organismos p�blicos, universidades y entidades nacionales e internacionales; asesor�a estrat�gica a los �rganos directivos; coordinaci�n de protocolo y eventos oficiales; seguimiento de acuerdos y decisiones institucionales; gesti�n de relacio...",
+      "descripcion": "Funciones del puesto:\nResponsable de la representaci�n institucional ante organismos p�blicos, universidades y entidades nacionales e internacionales; asesor�a estrat�gica a los �rganos directivos; coordinaci�n de protocolo y eventos oficiales; seguimiento de acuerdos y decisiones institucionales; gesti�n de relaciones, alianzas y patrocinios estrat�gicos; supervisi�n de iniciativas de excelencia acad�mica e internacionalizaci�n; coordinaci�n administrativa y financiera, as� como la implementaci�n de mejoras en los procesos, garantizando el cumplimiento de las pol�ticas de �tica, transparencia y confidencialidad.\n\nExperiencia deseada:\nExperiencia en asistencia a presidencia o CEO.- imprescindible.\n\nHabilidades:\nIdentificaci�n de Problemas Liderazgo Manejo del Tiempo Orientaci�n a Resultados Relaciones Interpersonales",
+      "fecha_publicacion": "2026-12-04",
+      "url_oferta": "https://empleos.net/puesto/378870_asistente-ejecutiva",
+      "url_postular": "https://empleos.net/puesto/378870_asistente-ejecutiva",
+      "portal": "Empleos.Net RD",
+      "detalles": {
+        "fecha_expiracion": "No especificada",
+        "url_postular_portal": "https://empleos.net/puesto/378870_asistente-ejecutiva",
+        "descripcion_completa": "Funciones del puesto:\nResponsable de la representaci�n institucional ante organismos p�blicos, universidades y entidades nacionales e internacionales; asesor�a estrat�gica a los �rganos directivos; coordinaci�n de protocolo y eventos oficiales; seguimiento de acuerdos y decisiones institucionales; gesti�n de relaciones, alianzas y patrocinios estrat�gicos; supervisi�n de iniciativas de excelencia acad�mica e internacionalizaci�n; coordinaci�n administrativa y financiera, as� como la implementaci�n de mejoras en los procesos, garantizando el cumplimiento de las pol�ticas de �tica, transparencia y confidencialidad.\n\nExperiencia deseada:\nExperiencia en asistencia a presidencia o CEO.- imprescindible.\n\nHabilidades:\nIdentificaci�n de Problemas Liderazgo Manejo del Tiempo Orientaci�n a Resultados Relaciones Interpersonales",
+        "contrato": "Tiempo Completo",
+        "industria": "General",
+        "area": "Administraci�n",
+        "direccion": "Santo Domingo, Santo Domingo",
+        "persona_contacto": "No especificado",
+        "desglose_salarial": "RD$ 80,000",
+        "requisitos_educativos": "No especificado"
+      },
+      "formato_sueldo": "RD$ 80,000",
+      "formato_empresa": "P&p Team",
+      "formato_ubicacion": "Santo Domingo",
+      "formato_horario": "Tiempo Completo",
+      "formato_telefono": "Sin teléfono",
+      "formato_distancia": "Desconocida",
+      "normalizado_con_ia": false
+    },
+    {
+      "id_oferta": "empleosnet_378809",
+      "puesto": "Gerente de Comedores",
+      "empresa": "P&P Team",
+      "ubicacion": "Santo Domingo, Santo Domingo",
+      "provincia": "Santo Domingo",
+      "ciudad": "Santo Domingo",
+      "pais": "República Dominicana",
+      "modalidad": "Presencial",
+      "horario": "Tiempo Completo",
+      "salario_mostrado": "RD$ 75,000",
+      "sueldo": 75000,
+      "sexo": "No especificado",
+      "telefono": "No especificado",
+      "email": "No especificado",
+      "requisitos": [
+        "Control de inventarios, administraci�n de costos, manejo en la calidad en el servicio, liderazgo, manejo de personal, atenci�n a quejas, elaboraci�n y preparaci�n de inf�rmenes a presentar resultados."
+      ],
+      "beneficios": [],
+      "etiquetas": [
+        "Presencial",
+        "Santo Domingo"
+      ],
+      "palabras_clave": [
+        "presencial",
+        "santo domingo"
+      ],
+      "resumen_corto": "Funciones del puesto: Administrar, controlar, planificar, las operaciones de los comedores a su cargo. Habilidades: Identificaci�n de Problemas Liderazgo Organizaci�n y Planificaci�n Orientaci�n a Resultados Orientaci�n al Cliente Pensamiento Estrat�gico Relaciones Interpersonales Soluci�n de Conflictos Toma de Deci...",
+      "descripcion": "Funciones del puesto:\nAdministrar, controlar, planificar, las operaciones de los comedores a su cargo.\n\nHabilidades:\nIdentificaci�n de Problemas Liderazgo Organizaci�n y Planificaci�n Orientaci�n a Resultados Orientaci�n al Cliente Pensamiento Estrat�gico Relaciones Interpersonales Soluci�n de Conflictos Toma de Decisiones",
+      "fecha_publicacion": "2026-11-25",
+      "url_oferta": "https://empleos.net/puesto/378809_gerente-de-comedores",
+      "url_postular": "https://empleos.net/puesto/378809_gerente-de-comedores",
+      "portal": "Empleos.Net RD",
+      "detalles": {
+        "fecha_expiracion": "No especificada",
+        "url_postular_portal": "https://empleos.net/puesto/378809_gerente-de-comedores",
+        "descripcion_completa": "Funciones del puesto:\nAdministrar, controlar, planificar, las operaciones de los comedores a su cargo.\n\nHabilidades:\nIdentificaci�n de Problemas Liderazgo Organizaci�n y Planificaci�n Orientaci�n a Resultados Orientaci�n al Cliente Pensamiento Estrat�gico Relaciones Interpersonales Soluci�n de Conflictos Toma de Decisiones",
+        "contrato": "Tiempo Completo",
+        "industria": "General",
+        "area": "Administraci�n",
+        "direccion": "Santo Domingo, Santo Domingo",
+        "persona_contacto": "No especificado",
+        "desglose_salarial": "RD$ 75,000",
+        "requisitos_educativos": "No especificado"
+      },
+      "formato_sueldo": "RD$ 75,000",
+      "formato_empresa": "P&p Team",
+      "formato_ubicacion": "Santo Domingo",
+      "formato_horario": "Tiempo Completo",
+      "formato_telefono": "Sin teléfono",
+      "formato_distancia": "Desconocida",
+      "normalizado_con_ia": false
+    },
+    {
+      "id_oferta": "empleosnet_378918",
+      "puesto": "Asistente Coordinador de Cuentas",
+      "empresa": "Empresa Privada",
+      "ubicacion": "Santo Domingo, Santo Domingo",
+      "provincia": "Santo Domingo",
+      "ciudad": "Santo Domingo",
+      "pais": "República Dominicana",
+      "modalidad": "Presencial",
+      "horario": "Tiempo Completo",
+      "salario_mostrado": "A convenir",
+      "sueldo": 0,
+      "sexo": "No especificado",
+      "telefono": "No especificado",
+      "email": "No especificado",
+      "requisitos": [
+        "Sistemas aduanales: SIGA, VUCE y otros. - Manejo de documentaci�n de importaci�n y exportaci�n. - Curso de CAPGEFI."
+      ],
+      "beneficios": [],
+      "etiquetas": [
+        "Presencial",
+        "Santo Domingo"
+      ],
+      "palabras_clave": [
+        "presencial",
+        "santo domingo"
+      ],
+      "resumen_corto": "Funciones del puesto: - Digitaci�n. - Declaraci�n aduanal. - Verificaci�n documental. - Preparaci�n VUCE. - Solicitud de pagos a terceros. - Proceso y gestiones necesarias de importaci�n. Experiencia deseada: M�nimo 1 a�o en aduanas.",
+      "descripcion": "Funciones del puesto:\n- Digitaci�n. - Declaraci�n aduanal. - Verificaci�n documental. - Preparaci�n VUCE. - Solicitud de pagos a terceros. - Proceso y gestiones necesarias de importaci�n.\n\nExperiencia deseada:\nM�nimo 1 a�o en aduanas.",
+      "fecha_publicacion": "2026-12-14",
+      "url_oferta": "https://empleos.net/puesto/378918_asistente-coordinador-de-cuentas",
+      "url_postular": "https://empleos.net/puesto/378918_asistente-coordinador-de-cuentas",
+      "portal": "Empleos.Net RD",
+      "detalles": {
+        "fecha_expiracion": "No especificada",
+        "url_postular_portal": "https://empleos.net/puesto/378918_asistente-coordinador-de-cuentas",
+        "descripcion_completa": "Funciones del puesto:\n- Digitaci�n. - Declaraci�n aduanal. - Verificaci�n documental. - Preparaci�n VUCE. - Solicitud de pagos a terceros. - Proceso y gestiones necesarias de importaci�n.\n\nExperiencia deseada:\nM�nimo 1 a�o en aduanas.",
+        "contrato": "Tiempo Completo",
+        "industria": "General",
+        "area": "Aduanas",
+        "direccion": "Santo Domingo, Santo Domingo",
+        "persona_contacto": "No especificado",
+        "desglose_salarial": "A convenir",
+        "requisitos_educativos": "No especificado"
+      },
+      "formato_sueldo": "A convenir",
+      "formato_empresa": "Empresa Privada",
+      "formato_ubicacion": "Santo Domingo",
+      "formato_horario": "Tiempo Completo",
+      "formato_telefono": "Sin teléfono",
+      "formato_distancia": "Desconocida",
+      "normalizado_con_ia": false
+    }
+  ]
+}

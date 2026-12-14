@@ -1,0 +1,179 @@
+{
+  "metadata": {
+    "portal": "TopTrabajos RD",
+    "url_origen": "https://www.toptrabajos.com/do/empleos",
+    "fecha_scraping": "2026-12-14T15:04:23.391907",
+    "total_vacantes": 3,
+    "filtros": {
+      "dias_max": 30,
+      "max_paginas": 5,
+      "provincia": null
+    }
+  },
+  "vacantes": [
+    {
+      "id_oferta": "toptrabajos_GeFoJh6M2UNj",
+      "puesto": "Visitador Médico",
+      "empresa": "CALOX DOMINICANA",
+      "ubicacion": "Santo Domingo, Distrito Nacional",
+      "provincia": "Distrito Nacional",
+      "ciudad": "Santo Domingo",
+      "pais": "República Dominicana",
+      "modalidad": "Presencial",
+      "horario": "Tiempo Completo",
+      "salario_mostrado": "A convenir",
+      "sueldo": 0,
+      "sexo": "No especificado",
+      "telefono": "No especificado",
+      "email": "No especificado",
+      "requisitos": [
+        "Experiencia en Visita Médica."
+      ],
+      "beneficios": [
+        "Buen clima laboral. Salario competitivo."
+      ],
+      "etiquetas": [
+        "Presencial",
+        "Distrito Nacional"
+      ],
+      "palabras_clave": [
+        "presencial",
+        "distrito nacional"
+      ],
+      "resumen_corto": "El/la Visitador(a) Médico(a) será responsable de promover el portafolio de productos farmacéuticos de la empresa ante médicos, farmacias, clínicas y centros de salud de la zona asignada. Sus funciones incluyen planificar y cumplir el ciclo de visitas médicas, presentar los beneficios y la información científica de l...",
+      "descripcion": "El/la Visitador(a) Médico(a) será responsable de promover el portafolio de productos farmacéuticos de la empresa ante médicos, farmacias, clínicas y centros de salud de la zona asignada. Sus funciones incluyen planificar y cumplir el ciclo de visitas médicas, presentar los beneficios y la información científica de los productos, entregar muestras médicas y material promocional, dar seguimiento a la prescripción y a la rotación de productos en farmacias, y mantener relaciones sólidas con los profesionales de la salud. También deberá registrar sus visitas y reportes en el sistema de la empresa, analizar la actividad de la competencia en el mercado, cumplir las metas de ventas y cobertura establecidas, y participar en capacitaciones, congresos y actividades médicas, siempre bajo las normas éticas y regulatorias del sector farmacéutico.",
+      "fecha_publicacion": "2026-12-09",
+      "url_oferta": "https://www.toptrabajos.com/do/empleos/visitador-medico-sfJ3Tb8L",
+      "url_postular": "https://www.toptrabajos.com/do/empleos/visitador-medico-sfJ3Tb8L",
+      "portal": "TopTrabajos RD",
+      "detalles": {
+        "fecha_expiracion": "2027-02-07",
+        "url_postular_portal": "https://www.toptrabajos.com/do/empleos/visitador-medico-sfJ3Tb8L",
+        "descripcion_completa": "El/la Visitador(a) Médico(a) será responsable de promover el portafolio de productos farmacéuticos de la empresa ante médicos, farmacias, clínicas y centros de salud de la zona asignada. Sus funciones incluyen planificar y cumplir el ciclo de visitas médicas, presentar los beneficios y la información científica de los productos, entregar muestras médicas y material promocional, dar seguimiento a la prescripción y a la rotación de productos en farmacias, y mantener relaciones sólidas con los profesionales de la salud. También deberá registrar sus visitas y reportes en el sistema de la empresa, analizar la actividad de la competencia en el mercado, cumplir las metas de ventas y cobertura establecidas, y participar en capacitaciones, congresos y actividades médicas, siempre bajo las normas éticas y regulatorias del sector farmacéutico.",
+        "contrato": "Tiempo Completo",
+        "industria": "Farmacéutica",
+        "area": "General",
+        "direccion": "Santo Domingo, Distrito Nacional",
+        "persona_contacto": "No especificado",
+        "desglose_salarial": "A convenir",
+        "requisitos_educativos": "No especificado"
+      },
+      "formato_sueldo": "A convenir",
+      "formato_empresa": "Calox Dominicana",
+      "formato_ubicacion": "Santo Domingo, Distrito Nacional",
+      "formato_horario": "Tiempo Completo",
+      "formato_telefono": "Sin teléfono",
+      "formato_distancia": "Desconocida",
+      "normalizado_con_ia": false
+    },
+    {
+      "id_oferta": "toptrabajos_AGW09R1dSXwk",
+      "puesto": "Cocinero De Linea",
+      "empresa": "T. M Group",
+      "ubicacion": "Santo Domingo, Distrito Nacional",
+      "provincia": "Distrito Nacional",
+      "ciudad": "Santo Domingo",
+      "pais": "República Dominicana",
+      "modalidad": "Presencial",
+      "horario": "Tiempo Completo",
+      "salario_mostrado": "A convenir",
+      "sueldo": 0,
+      "sexo": "No especificado",
+      "telefono": "No especificado",
+      "email": "No especificado",
+      "requisitos": [
+        "Requisitos y Experiencia",
+        "Experiencia: Mínimo 1 año de experiencia previa en el área de cocina o líneas de producción gastronómica (deseable)."
+      ],
+      "beneficios": [],
+      "etiquetas": [
+        "Presencial",
+        "Distrito Nacional"
+      ],
+      "palabras_clave": [
+        "presencial",
+        "distrito nacional"
+      ],
+      "resumen_corto": "Descripción del Puesto Objetivo del Puesto Preparar, emplatar y despachar con agilidad y precisión los platos asignados a su estación o línea de cocina, garantizando una experiencia gastronómica consistente para el comensal. Este rol exige cumplir rigurosamente con las recetas estándar, los tiempos de servicio y las...",
+      "descripcion": "Descripción del Puesto\nObjetivo del Puesto\nPreparar, emplatar y despachar con agilidad y precisión los platos asignados a su estación o línea de cocina, garantizando una experiencia gastronómica consistente para el comensal. Este rol exige cumplir rigurosamente con las recetas estándar, los tiempos de servicio y las normativas vigentes de calidad, manipulación higiénica y seguridad alimentaria establecidas por la empresa.\nFunciones Principales\nPreparación y despacho en línea: Elaborar y despachar los platos de su estación asignada según las comandas, cuidando el punto de cocción, la presentación y los tiempos de entrega.\nTrabajo en equipo en alta demanda: Colaborar de forma fluida y respetuosa con cocineros, ayudantes y personal de salón durante los momentos de mayor flujo y presión operativa.\nHigiene, orden y seguridad: Aplicar en todo momento los protocolos de inocuidad alimentaria, limpieza de estación, rotación de insumos y prevención de riesgos laborales.\nControl de insumos en estación: Verificar la frescura, disponibilidad y conservación adecuada de los ingredientes antes, durante y al cierre de cada turno.\nRequisitos y Experiencia\nExperiencia: Mínimo 1 año de experiencia previa en el área de cocina o líneas de producción gastronómica (deseable).\nDisponibilidad: Flexibilidad para trabajar en horarios rotativos, incluyendo fines de semana, días feriados y turnos nocturnos según la operación.\nUbicación: Residencia en Santo Domingo Norte o zonas aledañas, preferiblemente con fácil acceso o cercanía a la Av. República de Colombia.\nRequisitos\nRequisitos y Experiencia\nExperiencia: Mínimo 1 año de experiencia previa en el área de cocina o líneas de producción gastronómica (deseable).\nDisponibilidad: Flexibilidad para trabajar en horarios rotativos, incluyendo fines de semana, días feriados y turnos nocturnos según la operación.",
+      "fecha_publicacion": "2026-12-09",
+      "url_oferta": "https://www.toptrabajos.com/do/empleos/cocinero-de-linea-e3qrhW0g",
+      "url_postular": "https://www.toptrabajos.com/do/empleos/cocinero-de-linea-e3qrhW0g",
+      "portal": "TopTrabajos RD",
+      "detalles": {
+        "fecha_expiracion": "2027-02-07",
+        "url_postular_portal": "https://www.toptrabajos.com/do/empleos/cocinero-de-linea-e3qrhW0g",
+        "descripcion_completa": "Descripción del Puesto\nObjetivo del Puesto\nPreparar, emplatar y despachar con agilidad y precisión los platos asignados a su estación o línea de cocina, garantizando una experiencia gastronómica consistente para el comensal. Este rol exige cumplir rigurosamente con las recetas estándar, los tiempos de servicio y las normativas vigentes de calidad, manipulación higiénica y seguridad alimentaria establecidas por la empresa.\nFunciones Principales\nPreparación y despacho en línea: Elaborar y despachar los platos de su estación asignada según las comandas, cuidando el punto de cocción, la presentación y los tiempos de entrega.\nTrabajo en equipo en alta demanda: Colaborar de forma fluida y respetuosa con cocineros, ayudantes y personal de salón durante los momentos de mayor flujo y presión operativa.\nHigiene, orden y seguridad: Aplicar en todo momento los protocolos de inocuidad alimentaria, limpieza de estación, rotación de insumos y prevención de riesgos laborales.\nControl de insumos en estación: Verificar la frescura, disponibilidad y conservación adecuada de los ingredientes antes, durante y al cierre de cada turno.\nRequisitos y Experiencia\nExperiencia: Mínimo 1 año de experiencia previa en el área de cocina o líneas de producción gastronómica (deseable).\nDisponibilidad: Flexibilidad para trabajar en horarios rotativos, incluyendo fines de semana, días feriados y turnos nocturnos según la operación.\nUbicación: Residencia en Santo Domingo Norte o zonas aledañas, preferiblemente con fácil acceso o cercanía a la Av. República de Colombia.\nRequisitos\nRequisitos y Experiencia\nExperiencia: Mínimo 1 año de experiencia previa en el área de cocina o líneas de producción gastronómica (deseable).\nDisponibilidad: Flexibilidad para trabajar en horarios rotativos, incluyendo fines de semana, días feriados y turnos nocturnos según la operación.",
+        "contrato": "Tiempo Completo",
+        "industria": "Operaciones",
+        "area": "General",
+        "direccion": "Santo Domingo, Distrito Nacional",
+        "persona_contacto": "No especificado",
+        "desglose_salarial": "A convenir",
+        "requisitos_educativos": "No especificado"
+      },
+      "formato_sueldo": "A convenir",
+      "formato_empresa": "T. M Group",
+      "formato_ubicacion": "Santo Domingo, Distrito Nacional",
+      "formato_horario": "Tiempo Completo",
+      "formato_telefono": "Sin teléfono",
+      "formato_distancia": "Desconocida",
+      "normalizado_con_ia": false
+    },
+    {
+      "id_oferta": "toptrabajos_8RlFKHXQVMqV",
+      "puesto": "Oficial de Seguridad",
+      "empresa": "VERINSIDE",
+      "ubicacion": "Santo Domingo, Distrito Nacional",
+      "provincia": "Distrito Nacional",
+      "ciudad": "Santo Domingo",
+      "pais": "República Dominicana",
+      "modalidad": "Presencial",
+      "horario": "Tiempo Completo",
+      "salario_mostrado": "A convenir",
+      "sueldo": 0,
+      "sexo": "No especificado",
+      "telefono": "No especificado",
+      "email": "No especificado",
+      "requisitos": [
+        "Hombre mayor de 21 años. 8vo grado aprobado o bachiller. Sin antecedentes penales. Sin tatuajes visibles"
+      ],
+      "beneficios": [
+        "Salario 24,633.00. 6,500.00 Horas extras adicionales. Bono vacacional. Bono por referidos"
+      ],
+      "etiquetas": [
+        "Presencial",
+        "Distrito Nacional"
+      ],
+      "palabras_clave": [
+        "presencial",
+        "distrito nacional"
+      ],
+      "resumen_corto": "DESCRIPCIÓN DE LAS FUNCIONES 1. Prestar el servicio con responsabilidad, eficiencia, capacidad y diligencia. En el lugar, horarios y forma que se determinen en las disposiciones reglamentarias correspondientes. 2. Dar cumplimiento estricto a las órdenes impartidas por sus superiores jerárquicos con atribuciones y co...",
+      "descripcion": "DESCRIPCIÓN DE LAS FUNCIONES\n1.\tPrestar el servicio con responsabilidad, eficiencia, capacidad y diligencia. En el lugar, horarios y forma que se determinen en las disposiciones reglamentarias correspondientes.\n2.\tDar cumplimiento estricto a las órdenes impartidas por sus superiores jerárquicos con atribuciones y competencia y que tengan por objeto la realización actos del servicio.\n3.\tGuardar el secreto y observar la máxima discreción para los asuntos relativos a la empresa.\n4.\tInformar al superior Inmediato que corresponda de todo acto o procedimiento que llegue a su conocimiento y que pueda causar un perjuicio a su empleador, a la empresa al servicio o que implique la comisión de una falta o delito.\n5.\tObservar en sus funciones o fuera de ellas, una conducta que no afecte ni ofenda la moral y las buenas costumbres.\n6.\tCoordina y supervisa la labor del personal bajo su responsabilidad.\n7.\tMantener el orden en su puesto de trabajo.\n8.\tLlevar consigo la credencial de identidad que el empleador le haya entregado y devolverla cuando cese su relación de dependencia con el mismo, cualquiera que sea el motivo.\n9.\tHacerse presente en su puesto de trabajo, con antelación debida. 10.\tUsar el uniforme correctamente\n11.\tCuidar los equipos.\n12.\tEl vigilante es responsable ante el empleador, de los daños que eventualmente causare a los intereses de este, por dolo o culpa en el ejercicio de sus funciones.\n13.\tEl vigilante no tomara parte en los conflictos que se susciten en la empresa manteniéndose al margen de cualquier hecho en contra de este.",
+      "fecha_publicacion": "2026-12-08",
+      "url_oferta": "https://www.toptrabajos.com/do/empleos/oficial-de-seguridad-UPMZJ7HP",
+      "url_postular": "https://www.toptrabajos.com/do/empleos/oficial-de-seguridad-UPMZJ7HP",
+      "portal": "TopTrabajos RD",
+      "detalles": {
+        "fecha_expiracion": "2027-02-06",
+        "url_postular_portal": "https://www.toptrabajos.com/do/empleos/oficial-de-seguridad-UPMZJ7HP",
+        "descripcion_completa": "DESCRIPCIÓN DE LAS FUNCIONES\n1.\tPrestar el servicio con responsabilidad, eficiencia, capacidad y diligencia. En el lugar, horarios y forma que se determinen en las disposiciones reglamentarias correspondientes.\n2.\tDar cumplimiento estricto a las órdenes impartidas por sus superiores jerárquicos con atribuciones y competencia y que tengan por objeto la realización actos del servicio.\n3.\tGuardar el secreto y observar la máxima discreción para los asuntos relativos a la empresa.\n4.\tInformar al superior Inmediato que corresponda de todo acto o procedimiento que llegue a su conocimiento y que pueda causar un perjuicio a su empleador, a la empresa al servicio o que implique la comisión de una falta o delito.\n5.\tObservar en sus funciones o fuera de ellas, una conducta que no afecte ni ofenda la moral y las buenas costumbres.\n6.\tCoordina y supervisa la labor del personal bajo su responsabilidad.\n7.\tMantener el orden en su puesto de trabajo.\n8.\tLlevar consigo la credencial de identidad que el empleador le haya entregado y devolverla cuando cese su relación de dependencia con el mismo, cualquiera que sea el motivo.\n9.\tHacerse presente en su puesto de trabajo, con antelación debida. 10.\tUsar el uniforme correctamente\n11.\tCuidar los equipos.\n12.\tEl vigilante es responsable ante el empleador, de los daños que eventualmente causare a los intereses de este, por dolo o culpa en el ejercicio de sus funciones.\n13.\tEl vigilante no tomara parte en los conflictos que se susciten en la empresa manteniéndose al margen de cualquier hecho en contra de este.",
+        "contrato": "Tiempo Completo",
+        "industria": "Tecnología",
+        "area": "General",
+        "direccion": "Santo Domingo, Distrito Nacional",
+        "persona_contacto": "No especificado",
+        "desglose_salarial": "A convenir",
+        "requisitos_educativos": "No especificado"
+      },
+      "formato_sueldo": "A convenir",
+      "formato_empresa": "Verinside",
+      "formato_ubicacion": "Santo Domingo, Distrito Nacional",
+      "formato_horario": "Tiempo Completo",
+      "formato_telefono": "Sin teléfono",
+      "formato_distancia": "Desconocida",
+      "normalizado_con_ia": false
+    }
+  ]
+}

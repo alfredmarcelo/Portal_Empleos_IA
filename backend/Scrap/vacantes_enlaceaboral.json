@@ -1,0 +1,198 @@
+{
+  "metadata": {
+    "portal": "Enlace Laboral RD",
+    "url_origen": "https://enlacelaboralrd.com/vacantes",
+    "fecha_scraping": "2026-12-14T15:03:35.034664",
+    "total_vacantes": 3,
+    "filtros": {
+      "dias_max": 30,
+      "max_paginas": 4,
+      "provincia": null
+    }
+  },
+  "vacantes": [
+    {
+      "id_oferta": "enlace_4a8d6bca-056e-45a6-99db-445d43589e00",
+      "puesto": "Agente de Ventas para Bancas de Lotería",
+      "empresa": "NYLC Dominicana S.R.L.",
+      "ubicacion": "Santo Domingo",
+      "provincia": "Santo Domingo",
+      "ciudad": "Santo Domingo",
+      "pais": "República Dominicana",
+      "modalidad": "Presencial",
+      "horario": "Tiempo Completo",
+      "salario_mostrado": "A convenir",
+      "sueldo": 0,
+      "sexo": "No especificado",
+      "telefono": "829-907-9335",
+      "email": "No especificado",
+      "requisitos": [
+        "Cédula de identidad",
+        "Experiencia previa",
+        "Disponibilidad de horario",
+        "Cartera de clientes"
+      ],
+      "beneficios": [],
+      "etiquetas": [
+        "Presencial",
+        "Santo Domingo",
+        "Ventas",
+        "1-3 años"
+      ],
+      "palabras_clave": [
+        "presencial",
+        "santo domingo",
+        "ventas",
+        "1-3 años"
+      ],
+      "resumen_corto": "NYLC Dominicana S.R.L. contrata Agentes de Ventas para bancas de lotería en Santo Domingo Este. Empresa en crecimiento que ofrece estabilidad laboral y buen ambiente de trabajo.",
+      "descripcion": "NYLC Dominicana S.R.L. contrata Agentes de Ventas para bancas de lotería en Santo Domingo Este. Empresa en crecimiento que ofrece estabilidad laboral y buen ambiente de trabajo.",
+      "fecha_publicacion": "2026-12-14",
+      "url_oferta": "https://enlacelaboralrd.com/vacantes/4a8d6bca-056e-45a6-99db-445d43589e00",
+      "url_postular": "WhatsApp 829-907-9335",
+      "portal": "Enlace Laboral RD",
+      "detalles": {
+        "fecha_expiracion": "No especificada",
+        "url_postular_portal": "WhatsApp 829-907-9335",
+        "descripcion_completa": "NYLC Dominicana S.R.L. contrata Agentes de Ventas para bancas de lotería en Santo Domingo Este. Empresa en crecimiento que ofrece estabilidad laboral y buen ambiente de trabajo.",
+        "contrato": "Tiempo Completo",
+        "industria": "General",
+        "area": "Ventas",
+        "direccion": "Santo Domingo",
+        "persona_contacto": "No especificado",
+        "desglose_salarial": "A convenir",
+        "requisitos_educativos": "No especificado"
+      },
+      "formato_sueldo": "A convenir",
+      "formato_empresa": "NYLC Dominicana",
+      "formato_ubicacion": "Santo Domingo",
+      "formato_horario": "Tiempo Completo",
+      "formato_telefono": "829-907-9335",
+      "formato_distancia": "Desconocida",
+      "normalizado_con_ia": false
+    },
+    {
+      "id_oferta": "enlace_cb387f86-066f-4b95-b938-deb6177afa3e",
+      "puesto": "Soporte Técnico",
+      "empresa": "Lanco Paints",
+      "ubicacion": "Santo Domingo",
+      "provincia": "Santo Domingo",
+      "ciudad": "Santo Domingo",
+      "pais": "República Dominicana",
+      "modalidad": "Presencial",
+      "horario": "Tiempo Completo",
+      "salario_mostrado": "A convenir",
+      "sueldo": 0,
+      "sexo": "No especificado",
+      "telefono": "No especificado",
+      "email": "reclutamientord@lancopaints.com",
+      "requisitos": [
+        "Técnico o estudiante universitario en Informática o Ingeniería de Sistemas",
+        "Experiencia mínima de 1 a 2 años en soporte o asistencia técnica",
+        "Diagnóstico y reparación de equipos",
+        "Instalación y configuración de sistema operativo y programas",
+        "Mantenimiento correctivo y preventivo de hardware",
+        "Gestión básica de redes (LAN, Wifi, routers, switches)",
+        "Documentación de incidencias y reportes técnicos"
+      ],
+      "beneficios": [],
+      "etiquetas": [
+        "Presencial",
+        "Santo Domingo",
+        "Tecnología",
+        "1-3 años"
+      ],
+      "palabras_clave": [
+        "presencial",
+        "santo domingo",
+        "tecnología",
+        "1-3 años"
+      ],
+      "resumen_corto": "Lanco Paints busca un/a Soporte Técnico para brindar asistencia a los usuarios, asegurar el buen funcionamiento de equipos, sistemas y redes, y diagnosticar y resolver incidencias de hardware y software de forma presencial y remota. Ubicación: Santo Domingo Oeste.",
+      "descripcion": "Lanco Paints busca un/a Soporte Técnico para brindar asistencia a los usuarios, asegurar el buen funcionamiento de equipos, sistemas y redes, y diagnosticar y resolver incidencias de hardware y software de forma presencial y remota. Ubicación: Santo Domingo Oeste.",
+      "fecha_publicacion": "2026-12-14",
+      "url_oferta": "https://enlacelaboralrd.com/vacantes/cb387f86-066f-4b95-b938-deb6177afa3e",
+      "url_postular": "reclutamientord@lancopaints.com",
+      "portal": "Enlace Laboral RD",
+      "detalles": {
+        "fecha_expiracion": "No especificada",
+        "url_postular_portal": "reclutamientord@lancopaints.com",
+        "descripcion_completa": "Lanco Paints busca un/a Soporte Técnico para brindar asistencia a los usuarios, asegurar el buen funcionamiento de equipos, sistemas y redes, y diagnosticar y resolver incidencias de hardware y software de forma presencial y remota. Ubicación: Santo Domingo Oeste.",
+        "contrato": "Tiempo Completo",
+        "industria": "General",
+        "area": "Tecnología",
+        "direccion": "Santo Domingo",
+        "persona_contacto": "No especificado",
+        "desglose_salarial": "A convenir",
+        "requisitos_educativos": "No especificado"
+      },
+      "formato_sueldo": "A convenir",
+      "formato_empresa": "Lanco Paints",
+      "formato_ubicacion": "Santo Domingo",
+      "formato_horario": "Tiempo Completo",
+      "formato_telefono": "Sin teléfono",
+      "formato_distancia": "Desconocida",
+      "normalizado_con_ia": false
+    },
+    {
+      "id_oferta": "enlace_dde7d567-5682-4bc2-9c1a-362d2dc1c78d",
+      "puesto": "Encargado de Almacén y Logística",
+      "empresa": "Empresa (confidencial)",
+      "ubicacion": "San Cristóbal",
+      "provincia": "San Cristóbal",
+      "ciudad": "San Cristóbal",
+      "pais": "República Dominicana",
+      "modalidad": "Presencial",
+      "horario": "Tiempo Completo",
+      "salario_mostrado": "A convenir",
+      "sueldo": 0,
+      "sexo": "No especificado",
+      "telefono": "829-937-8883",
+      "email": "No especificado",
+      "requisitos": [
+        "Estudiante de término de Ingeniería Industrial o carreras afines",
+        "Experiencia mínima de 6 meses en almacén e inventario",
+        "Capacidad de liderazgo",
+        "Disponibilidad inmediata",
+        "Residir en San Cristóbal",
+        "Responsable, puntual, honesto y con actitud de servicio"
+      ],
+      "beneficios": [],
+      "etiquetas": [
+        "Presencial",
+        "San Cristóbal",
+        "Logística"
+      ],
+      "palabras_clave": [
+        "presencial",
+        "san cristóbal",
+        "logística"
+      ],
+      "resumen_corto": "Se busca Encargado de Almacén y Logística para trabajar en la Autopista 6 de Noviembre, San Cristóbal. Disponibilidad inmediata. La empresa no aparece en el flyer.",
+      "descripcion": "Se busca Encargado de Almacén y Logística para trabajar en la Autopista 6 de Noviembre, San Cristóbal. Disponibilidad inmediata. La empresa no aparece en el flyer.",
+      "fecha_publicacion": "2026-12-14",
+      "url_oferta": "https://enlacelaboralrd.com/vacantes/dde7d567-5682-4bc2-9c1a-362d2dc1c78d",
+      "url_postular": "WhatsApp 829-937-8883",
+      "portal": "Enlace Laboral RD",
+      "detalles": {
+        "fecha_expiracion": "No especificada",
+        "url_postular_portal": "WhatsApp 829-937-8883",
+        "descripcion_completa": "Se busca Encargado de Almacén y Logística para trabajar en la Autopista 6 de Noviembre, San Cristóbal. Disponibilidad inmediata. La empresa no aparece en el flyer.",
+        "contrato": "Tiempo Completo",
+        "industria": "General",
+        "area": "Logística",
+        "direccion": "San Cristóbal",
+        "persona_contacto": "No especificado",
+        "desglose_salarial": "A convenir",
+        "requisitos_educativos": "No especificado"
+      },
+      "formato_sueldo": "A convenir",
+      "formato_empresa": "Empresa (confidencial)",
+      "formato_ubicacion": "San Cristóbal",
+      "formato_horario": "Tiempo Completo",
+      "formato_telefono": "829-937-8883",
+      "formato_distancia": "Desconocida",
+      "normalizado_con_ia": false
+    }
+  ]
+}

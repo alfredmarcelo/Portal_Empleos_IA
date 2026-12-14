@@ -2,12 +2,18 @@
 """
 Orquestador Central de Scrapers de Empleo RD
 ===========================================
-Ejecuta los scrapers oficiales de portales de empleo de República Dominicana:
+Ejecuta los scrapers oficiales de portales de empleo de República Dominicana y remotos
+elegibles desde RD:
   1. TrabajosDiarios (Scrap_TrabajosDiarios.py)
   2. Tu Empleo RD (Scrap_TuEmpleoRD.py)
-  3. Empléate Ya - Ministerio de Trabajo RD (Scrap_EmpleateYa.py)
+  3. Empléate Ya / RD Trabaja - Ministerio de Trabajo RD (Scrap_EmpleateYa.py)
   4. Chiripas RD (Scrap_Chiripas.py)
   5. Computrabajo RD (Scrap_Computrabajo.py)
+  6. Aldaba RD, Buscojobs RD, VacantesRD, Corotos
+  7. RemoteJobs.lat, WeRemoto, Remotos Web, Remotos API, RemoteJobify
+  8. Enlace Laboral RD, TalentosRD, Empleos.Net, Los Clasificados RD,
+     TopTrabajos RD, Curriculum.do, Kickstart Remote, Aworkado,
+     Wellfound y ReLomote (ver PORTALES para la lista completa)
 
 Garantiza por defecto que:
   - Se extraen vacantes de TODAS las áreas y categorías laborales.
@@ -136,6 +142,66 @@ PORTALES = {
         "script": os.path.join(SCRAP_DIR, "Scrap_RemoteJobify.py"),
         "json": os.path.join(SCRAP_DIR, "vacantes_remotejobify.json"),
         "paginas_default": 30
+    },
+    "enlaceaboral": {
+        "nombre": "Enlace Laboral RD (Supabase REST)",
+        "script": os.path.join(SCRAP_DIR, "Scrap_EnlaceLaboral.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_enlaceaboral.json"),
+        "paginas_default": 4
+    },
+    "talentosrd": {
+        "nombre": "TalentosRD (API REST pública)",
+        "script": os.path.join(SCRAP_DIR, "Scrap_TalentosRD.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_talentosrd.json"),
+        "paginas_default": 5
+    },
+    "empleosnet": {
+        "nombre": "Empleos.Net RD",
+        "script": os.path.join(SCRAP_DIR, "Scrap_EmpleosNet.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_empleosnet.json"),
+        "paginas_default": 1
+    },
+    "losclasificadosrd": {
+        "nombre": "Los Clasificados RD (WordPress REST)",
+        "script": os.path.join(SCRAP_DIR, "Scrap_LosClasificadosRD.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_losclasificadosrd.json"),
+        "paginas_default": 4
+    },
+    "toptrabajos": {
+        "nombre": "TopTrabajos RD",
+        "script": os.path.join(SCRAP_DIR, "Scrap_TopTrabajos.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_toptrabajos.json"),
+        "paginas_default": 5
+    },
+    "curriculumdo": {
+        "nombre": "Curriculum.do Empleos",
+        "script": os.path.join(SCRAP_DIR, "Scrap_CurriculumDo.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_curriculumdo.json"),
+        "paginas_default": 1
+    },
+    "kickstartremote": {
+        "nombre": "Kickstart Remote (remotos elegibles RD)",
+        "script": os.path.join(SCRAP_DIR, "Scrap_KickstartRemote.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_kickstartremote.json"),
+        "paginas_default": 3
+    },
+    "aworkado": {
+        "nombre": "Aworkado RD (remotos)",
+        "script": os.path.join(SCRAP_DIR, "Scrap_Aworkado.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_aworkado.json"),
+        "paginas_default": 5
+    },
+    "wellfound": {
+        "nombre": "Wellfound (startups destacadas)",
+        "script": os.path.join(SCRAP_DIR, "Scrap_Wellfound.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_wellfound.json"),
+        "paginas_default": 1
+    },
+    "relomote": {
+        "nombre": "ReLomote RD (tras reto Cloudflare)",
+        "script": os.path.join(SCRAP_DIR, "Scrap_Relomote.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_relomote.json"),
+        "paginas_default": 2
     }
 }
 

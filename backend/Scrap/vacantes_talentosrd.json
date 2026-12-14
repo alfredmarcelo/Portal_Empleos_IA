@@ -1,0 +1,14 @@
+{
+  "metadata": {
+    "portal": "TalentosRD",
+    "url_origen": "https://talentosrd.com/jobs",
+    "fecha_scraping": "2026-12-14T15:03:44.467352",
+    "total_vacantes": 0,
+    "filtros": {
+      "dias_max": 30,
+      "max_paginas": 5,
+      "provincia": null
+    }
+  },
+  "vacantes": []
+}

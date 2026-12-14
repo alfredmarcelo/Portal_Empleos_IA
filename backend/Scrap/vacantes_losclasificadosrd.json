@@ -1,0 +1,184 @@
+{
+  "metadata": {
+    "portal": "Los Clasificados RD",
+    "url_origen": "https://losclasificadosrd.com/buscar-empleo/",
+    "fecha_scraping": "2026-12-14T15:08:43.880193",
+    "total_vacantes": 3,
+    "filtros": {
+      "dias_max": 30,
+      "max_paginas": 4,
+      "provincia": null
+    }
+  },
+  "vacantes": [
+    {
+      "id_oferta": "losclasificadosrd_abogadoa-de-litigios-unique-management-solutions-distrito-na",
+      "puesto": "Abogado(a) de Litigios – Unique Management Solutions – Distrito Nacional",
+      "empresa": "Unique Management Solutions",
+      "ubicacion": "Distrito Nacional",
+      "provincia": "Distrito Nacional",
+      "ciudad": "Distrito Nacional",
+      "pais": "República Dominicana",
+      "modalidad": "Presencial",
+      "horario": "Tiempo Completo",
+      "salario_mostrado": "A convenir",
+      "sueldo": 0,
+      "sexo": "No especificado",
+      "telefono": "No especificado",
+      "email": "No especificado",
+      "requisitos": [
+        "Licenciatura en Derecho (titulado).",
+        "5 años de experiencia en litigios.",
+        "Inglés avanzado.",
+        "Negociación, comunicación efectiva y pensamiento analítico."
+      ],
+      "beneficios": [],
+      "etiquetas": [
+        "Presencial",
+        "Distrito Nacional"
+      ],
+      "palabras_clave": [
+        "presencial",
+        "distrito nacional"
+      ],
+      "resumen_corto": "Unique Management Solutions recluta un(a) Abogado(a) de Litigios para una entidad del sector bancario y financiero en el Distrito Nacional. Funciones • Representar los intereses jurídicos de la entidad en procesos judiciales y extrajudiciales. • Dar seguimiento oportuno a los expedientes legales. • Asesorar jurídica...",
+      "descripcion": "Unique Management Solutions recluta un(a)\nAbogado(a) de Litigios\npara una entidad del sector bancario y financiero en el Distrito Nacional.\nFunciones\n• Representar los intereses jurídicos de la entidad en procesos judiciales y extrajudiciales.\n• Dar seguimiento oportuno a los expedientes legales.\n• Asesorar jurídicamente a las distintas áreas del negocio.\n• Elaborar y revisar contratos y documentos legales.\n• Atender y resolver reclamaciones de índole jurídica, mitigando riesgos legales.\n• Velar por el cumplimiento normativo y regulatorio del sector bancario y financiero.\nRequisitos\n• Licenciatura en Derecho (titulado).\n• 5 años de experiencia en litigios.\n• Inglés avanzado.\n• Negociación, comunicación efectiva y pensamiento analítico.\nBeneficios\n• Compensación de combustible, seguro médico complementario, capacitación continua y contratación fija.\nCómo aplicar\n• Aplica en Evaluatest\nOtras vacantes de Unique Management Solutions: Asociado(a) Financiero Bilingüe y Contador(a) de Costos Jr.\n¿Tu CV necesita mejorar antes de aplicar? En\nLos Clasificados RD\nte ayudamos a crearlo o revisarlo.",
+      "fecha_publicacion": "2026-12-13",
+      "url_oferta": "https://losclasificadosrd.com/trabajo/abogadoa-de-litigios-unique-management-solutions-distrito-nacional/",
+      "url_postular": "https://losclasificadosrd.com/trabajo/abogadoa-de-litigios-unique-management-solutions-distrito-nacional/",
+      "portal": "Los Clasificados RD",
+      "detalles": {
+        "fecha_expiracion": "2027-01-12",
+        "url_postular_portal": "https://losclasificadosrd.com/trabajo/abogadoa-de-litigios-unique-management-solutions-distrito-nacional/",
+        "descripcion_completa": "Unique Management Solutions recluta un(a)\nAbogado(a) de Litigios\npara una entidad del sector bancario y financiero en el Distrito Nacional.\nFunciones\n• Representar los intereses jurídicos de la entidad en procesos judiciales y extrajudiciales.\n• Dar seguimiento oportuno a los expedientes legales.\n• Asesorar jurídicamente a las distintas áreas del negocio.\n• Elaborar y revisar contratos y documentos legales.\n• Atender y resolver reclamaciones de índole jurídica, mitigando riesgos legales.\n• Velar por el cumplimiento normativo y regulatorio del sector bancario y financiero.\nRequisitos\n• Licenciatura en Derecho (titulado).\n• 5 años de experiencia en litigios.\n• Inglés avanzado.\n• Negociación, comunicación efectiva y pensamiento analítico.\nBeneficios\n• Compensación de combustible, seguro médico complementario, capacitación continua y contratación fija.\nCómo aplicar\n• Aplica en Evaluatest\nOtras vacantes de Unique Management Solutions: Asociado(a) Financiero Bilingüe y Contador(a) de Costos Jr.\n¿Tu CV necesita mejorar antes de aplicar? En\nLos Clasificados RD\nte ayudamos a crearlo o revisarlo.",
+        "contrato": "Tiempo Completo",
+        "industria": "General",
+        "area": "General",
+        "direccion": "Distrito Nacional",
+        "persona_contacto": "No especificado",
+        "desglose_salarial": "A convenir",
+        "requisitos_educativos": "No especificado"
+      },
+      "formato_sueldo": "A convenir",
+      "formato_empresa": "Unique Management Solutions",
+      "formato_ubicacion": "Distrito Nacional",
+      "formato_horario": "Tiempo Completo",
+      "formato_telefono": "Sin teléfono",
+      "formato_distancia": "Desconocida",
+      "normalizado_con_ia": false
+    },
+    {
+      "id_oferta": "losclasificadosrd_contadora-de-costos-jr-unique-management-solutions-santo-dom",
+      "puesto": "Contador(a) de Costos Jr. – Unique Management Solutions – Santo Domingo",
+      "empresa": "Unique Management Solutions",
+      "ubicacion": "Santo Domingo",
+      "provincia": "Santo Domingo",
+      "ciudad": "Santo Domingo",
+      "pais": "República Dominicana",
+      "modalidad": "Presencial",
+      "horario": "Tiempo Completo",
+      "salario_mostrado": "A convenir",
+      "sueldo": 0,
+      "sexo": "No especificado",
+      "telefono": "No especificado",
+      "email": "No especificado",
+      "requisitos": [
+        "Técnico superior o grado en Contabilidad, Auditoría y Costos o Análisis de Costos y Presupuestos.",
+        "3 años de experiencia, preferiblemente en empresas de construcción.",
+        "Manejo de Odoo u otro ERP, costos y presupuestos, Microsoft Office 365.",
+        "Pensamiento analítico y toma de decisiones basada en datos."
+      ],
+      "beneficios": [],
+      "etiquetas": [
+        "Presencial",
+        "Santo Domingo"
+      ],
+      "palabras_clave": [
+        "presencial",
+        "santo domingo"
+      ],
+      "resumen_corto": "Unique Management Solutions recluta un(a) Contador(a) de Costos Jr. para una empresa del sector construcción (paneles sándwich e instalaciones) con sucursales en Santo Domingo, Punta Cana y Santiago. Funciones • Determinar costos de importación por producto y controlar entradas, salidas, devoluciones, ajustes y exis...",
+      "descripcion": "Unique Management Solutions recluta un(a)\nContador(a) de Costos Jr.\npara una empresa del sector construcción (paneles sándwich e instalaciones) con sucursales en Santo Domingo, Punta Cana y Santiago.\nFunciones\n• Determinar costos de importación por producto y controlar entradas, salidas, devoluciones, ajustes y existencias por almacén y sucursal.\n• Conciliar inventarios de Odoo con la contabilidad y participar en conteos físicos.\n• Dar seguimiento a paneles sándwich, accesorios y materiales de instalaciones (disponible, reservado, en obra, consumido).\n• Analizar rotación, obsolescencia e inventario de lento movimiento.\n• Crear y mantener la estructura contable y analítica de cada proyecto en Odoo.\n• Preparar reportes comparables de costos, inventarios y rentabilidad por sucursal.\nRequisitos\n• Técnico superior o grado en Contabilidad, Auditoría y Costos o Análisis de Costos y Presupuestos.\n• 3 años de experiencia, preferiblemente en empresas de construcción.\n• Manejo de Odoo u otro ERP, costos y presupuestos, Microsoft Office 365.\n• Pensamiento analítico y toma de decisiones basada en datos.\nBeneficios\n• Seguro médico complementario, beneficios de ley y contratación fija.\nCómo aplicar\n• Aplica en Evaluatest\nOtras vacantes de Unique Management Solutions: Asociado(a) Financiero Bilingüe.\n¿Tu CV necesita mejorar antes de aplicar? En\nLos Clasificados RD\nte ayudamos a crearlo o revisarlo.",
+      "fecha_publicacion": "2026-12-13",
+      "url_oferta": "https://losclasificadosrd.com/trabajo/contadora-de-costos-jr-unique-management-solutions-santo-domingo/",
+      "url_postular": "https://losclasificadosrd.com/trabajo/contadora-de-costos-jr-unique-management-solutions-santo-domingo/",
+      "portal": "Los Clasificados RD",
+      "detalles": {
+        "fecha_expiracion": "2027-01-12",
+        "url_postular_portal": "https://losclasificadosrd.com/trabajo/contadora-de-costos-jr-unique-management-solutions-santo-domingo/",
+        "descripcion_completa": "Unique Management Solutions recluta un(a)\nContador(a) de Costos Jr.\npara una empresa del sector construcción (paneles sándwich e instalaciones) con sucursales en Santo Domingo, Punta Cana y Santiago.\nFunciones\n• Determinar costos de importación por producto y controlar entradas, salidas, devoluciones, ajustes y existencias por almacén y sucursal.\n• Conciliar inventarios de Odoo con la contabilidad y participar en conteos físicos.\n• Dar seguimiento a paneles sándwich, accesorios y materiales de instalaciones (disponible, reservado, en obra, consumido).\n• Analizar rotación, obsolescencia e inventario de lento movimiento.\n• Crear y mantener la estructura contable y analítica de cada proyecto en Odoo.\n• Preparar reportes comparables de costos, inventarios y rentabilidad por sucursal.\nRequisitos\n• Técnico superior o grado en Contabilidad, Auditoría y Costos o Análisis de Costos y Presupuestos.\n• 3 años de experiencia, preferiblemente en empresas de construcción.\n• Manejo de Odoo u otro ERP, costos y presupuestos, Microsoft Office 365.\n• Pensamiento analítico y toma de decisiones basada en datos.\nBeneficios\n• Seguro médico complementario, beneficios de ley y contratación fija.\nCómo aplicar\n• Aplica en Evaluatest\nOtras vacantes de Unique Management Solutions: Asociado(a) Financiero Bilingüe.\n¿Tu CV necesita mejorar antes de aplicar? En\nLos Clasificados RD\nte ayudamos a crearlo o revisarlo.",
+        "contrato": "Tiempo Completo",
+        "industria": "General",
+        "area": "General",
+        "direccion": "Santo Domingo",
+        "persona_contacto": "No especificado",
+        "desglose_salarial": "A convenir",
+        "requisitos_educativos": "No especificado"
+      },
+      "formato_sueldo": "A convenir",
+      "formato_empresa": "Unique Management Solutions",
+      "formato_ubicacion": "Santo Domingo",
+      "formato_horario": "Tiempo Completo",
+      "formato_telefono": "Sin teléfono",
+      "formato_distancia": "Desconocida",
+      "normalizado_con_ia": false
+    },
+    {
+      "id_oferta": "losclasificadosrd_asociadoa-financiero-bilingue-unique-management-solutions-sa",
+      "puesto": "Asociado(a) Financiero Bilingüe – Unique Management Solutions – Santo Domingo",
+      "empresa": "Unique Management Solutions",
+      "ubicacion": "Santo Domingo",
+      "provincia": "Santo Domingo",
+      "ciudad": "Santo Domingo",
+      "pais": "República Dominicana",
+      "modalidad": "Presencial",
+      "horario": "Tiempo Completo",
+      "salario_mostrado": "A convenir",
+      "sueldo": 0,
+      "sexo": "No especificado",
+      "telefono": "No especificado",
+      "email": "No especificado",
+      "requisitos": [
+        "Licenciatura en Economía, Administración de Negocios o Administración y Finanzas (titulado).",
+        "5 años de experiencia en el sector financiero.",
+        "Inglés avanzado (hablado y escrito).",
+        "Excel avanzado, análisis financiero y de datos, Microsoft Office 365.",
+        "Liderazgo, pensamiento crítico, visión estratégica y comunicación efectiva."
+      ],
+      "beneficios": [],
+      "etiquetas": [
+        "Presencial",
+        "Santo Domingo"
+      ],
+      "palabras_clave": [
+        "presencial",
+        "santo domingo"
+      ],
+      "resumen_corto": "Unique Management Solutions recluta un(a) Asociado(a) Financiero Bilingüe para una firma de inversiones. El puesto contribuye a la evaluación, estructuración y seguimiento de inversiones, y sirve de enlace técnico entre analistas y socios. Funciones • Desarrollar y revisar modelos financieros para evaluar oportunida...",
+      "descripcion": "Unique Management Solutions recluta un(a)\nAsociado(a) Financiero Bilingüe\npara una firma de inversiones. El puesto contribuye a la evaluación, estructuración y seguimiento de inversiones, y sirve de enlace técnico entre analistas y socios.\nFunciones\n• Desarrollar y revisar modelos financieros para evaluar oportunidades de inversión y el portafolio.\n• Realizar valoraciones de empresas o activos.\n• Apoyar la estructuración de inversiones y los procesos de debida diligencia.\n• Analizar el desempeño financiero y operativo de las empresas del portafolio e identificar oportunidades de creación de valor.\n• Realizar análisis sectoriales, de mercado y macroeconómicos.\n• Preparar memorandos de inversión, informes y presentaciones ejecutivas.\n• Orientar y revisar el trabajo de los analistas.\nRequisitos\n• Licenciatura en Economía, Administración de Negocios o Administración y Finanzas (titulado).\n• 5 años de experiencia en el sector financiero.\n• Inglés avanzado (hablado y escrito).\n• Excel avanzado, análisis financiero y de datos, Microsoft Office 365.\n• Liderazgo, pensamiento crítico, visión estratégica y comunicación efectiva.\nBeneficios\n• Salario atractivo, compensación de combustible y bono por desempeño anual.\n• Seguro médico complementario y beneficios de ley.\n• Contratación fija.\nCómo aplicar\n• Aplica en Evaluatest\n¿Tu CV necesita mejorar antes de aplicar? En\nLos Clasificados RD\nte ayudamos a crearlo o revisarlo.",
+      "fecha_publicacion": "2026-12-13",
+      "url_oferta": "https://losclasificadosrd.com/trabajo/asociadoa-financiero-bilingue-unique-management-solutions-santo-domingo/",
+      "url_postular": "https://losclasificadosrd.com/trabajo/asociadoa-financiero-bilingue-unique-management-solutions-santo-domingo/",
+      "portal": "Los Clasificados RD",
+      "detalles": {
+        "fecha_expiracion": "2027-01-12",
+        "url_postular_portal": "https://losclasificadosrd.com/trabajo/asociadoa-financiero-bilingue-unique-management-solutions-santo-domingo/",
+        "descripcion_completa": "Unique Management Solutions recluta un(a)\nAsociado(a) Financiero Bilingüe\npara una firma de inversiones. El puesto contribuye a la evaluación, estructuración y seguimiento de inversiones, y sirve de enlace técnico entre analistas y socios.\nFunciones\n• Desarrollar y revisar modelos financieros para evaluar oportunidades de inversión y el portafolio.\n• Realizar valoraciones de empresas o activos.\n• Apoyar la estructuración de inversiones y los procesos de debida diligencia.\n• Analizar el desempeño financiero y operativo de las empresas del portafolio e identificar oportunidades de creación de valor.\n• Realizar análisis sectoriales, de mercado y macroeconómicos.\n• Preparar memorandos de inversión, informes y presentaciones ejecutivas.\n• Orientar y revisar el trabajo de los analistas.\nRequisitos\n• Licenciatura en Economía, Administración de Negocios o Administración y Finanzas (titulado).\n• 5 años de experiencia en el sector financiero.\n• Inglés avanzado (hablado y escrito).\n• Excel avanzado, análisis financiero y de datos, Microsoft Office 365.\n• Liderazgo, pensamiento crítico, visión estratégica y comunicación efectiva.\nBeneficios\n• Salario atractivo, compensación de combustible y bono por desempeño anual.\n• Seguro médico complementario y beneficios de ley.\n• Contratación fija.\nCómo aplicar\n• Aplica en Evaluatest\n¿Tu CV necesita mejorar antes de aplicar? En\nLos Clasificados RD\nte ayudamos a crearlo o revisarlo.",
+        "contrato": "Tiempo Completo",
+        "industria": "General",
+        "area": "General",
+        "direccion": "Santo Domingo",
+        "persona_contacto": "No especificado",
+        "desglose_salarial": "A convenir",
+        "requisitos_educativos": "No especificado"
+      },
+      "formato_sueldo": "A convenir",
+      "formato_empresa": "Unique Management Solutions",
+      "formato_ubicacion": "Santo Domingo",
+      "formato_horario": "Tiempo Completo",
+      "formato_telefono": "Sin teléfono",
+      "formato_distancia": "Desconocida",
+      "normalizado_con_ia": false
+    }
+  ]
+}
