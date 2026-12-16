@@ -52,8 +52,111 @@ function notificarTodosSuscriptores() {
 }
 
 /**
- * Resuelve el slug canónico de plataforma (`empleateya`, `chiripas`, `computrabajo`, `aldaba`, `tuempleord` o `trabajosdiarios`).
+ * Resuelve el slug canónico de plataforma para el portal origen de la vacante.
  */
+const PORTALES_CON_PREFIJO_UI = new Set([
+  "empleateya", "chiripas", "computrabajo", "aldaba", "tuempleord",
+  "empleosnet", "enlacelaboral", "toptrabajos", "curriculumdo",
+  "losclasificadosrd", "aworkado", "kickstartremote", "wellfound",
+  "breezy", "teamtailor",
+]);
+
+export const NOMBRE_PORTAL_POR_KEY = {
+  empleateya: "Empléate Ya",
+  chiripas: "Chiripas",
+  computrabajo: "Computrabajo",
+  aldaba: "Aldaba",
+  tuempleord: "Tu Empleo RD",
+  empleosnet: "Empleos.Net RD",
+  enlacelaboral: "Enlace Laboral RD",
+  toptrabajos: "TopTrabajos RD",
+  curriculumdo: "Curriculum.do",
+  breezy: "BreezyHR",
+  teamtailor: "Teamtailor",
+  trabajosdiarios: "TrabajosDiarios",
+};
+
+const SITIO_ORIGEN_REGLAS = [
+  [/empleateya\.mt\.gob\.do|empl[eé]ate\s*ya|empleateya/i, "Empléate Ya"],
+  [/trabajosdiarios\.com|trabajos\s*diarios|trabajosdiarios/i, "TrabajosDiarios"],
+  [/chiripas\.com|chiripas/i, "Chiripas"],
+  [/computrabajo\.com|computrabajo/i, "Computrabajo"],
+  [/aldaba\.com|aldaba/i, "Aldaba"],
+  [/tuempleord\.do|tu\s*empleo\s*rd|tuempleord/i, "Tu Empleo RD"],
+  [/empleos\.net|empleosnet/i, "Empleos.Net RD"],
+  [/enlacelaboralrd\.com|enlace\s*laboral|enlacelaboral/i, "Enlace Laboral RD"],
+  [/toptrabajos\.com|toptrabajos/i, "TopTrabajos RD"],
+  [/curriculum\.do|curriculumdo/i, "Curriculum.do"],
+  [/buscojobs\.com|buscojobs/i, "Buscojobs RD"],
+  [/corotos\.com|corotos/i, "Corotos"],
+  [/losclasificadosrd\.com|los\s*clasificados\s*rd/i, "Los Clasificados RD"],
+  [/talentosrd\.com|talentos\s*rd|talentosrd/i, "Talentos RD"],
+  [/vacantesrd\.|vacantes\s*rd|vacantesrd/i, "VacantesRD"],
+  [/rdtrabaja\.mt\.gob\.do|rd\s*trabaja/i, "RD Trabaja"],
+  [/jooble\.org|jooble/i, "Jooble"],
+  [/aworkado\.co|aworkado/i, "Aworkado"],
+  [/dailyremote\.com|dailyremote/i, "DailyRemote"],
+  [/getonbrd\.com|getonbrd/i, "GetOnBrd"],
+  [/greenhouse\.io|greenhouse/i, "Greenhouse"],
+  [/himalayas\.app|himalayas/i, "Himalayas"],
+  [/jobicy\.com|jobicy/i, "Jobicy"],
+  [/kickstartremote\.com|kickstart\s*remote/i, "Kickstart Remote"],
+  [/relomote\.com|relomote/i, "ReLomote"],
+  [/remotejobify\.app|remotejobify/i, "RemoteJobify"],
+  [/remotejobs\.lat|remotejobs/i, "RemoteJobs.lat"],
+  [/remoteok\.com|remoteok/i, "RemoteOK"],
+  [/remotive\.com|remotive/i, "Remotive"],
+  [/remotojob\.com|remotojob/i, "RemotoJob"],
+  [/weremoto\.com|weremoto/i, "WeRemoto"],
+  [/weworkremotely\.com|weworkremotely|we\s*work\s*remotely/i, "WeWorkRemotely"],
+  [/wellfound\.com|wellfound/i, "Wellfound"],
+  [/workingnomads\.com|workingnomads|working\s*nomads/i, "WorkingNomads"],
+  [/breezy\.hr|breezyhr/i, "BreezyHR"],
+  [/teamtailor\.com|teamtailor/i, "Teamtailor"],
+  [/multitrabajos\.com|multitrabajos/i, "Multitrabajos"],
+  [/indeed\.com|indeed/i, "Indeed"],
+  [/linkedin\.com|linkedin/i, "LinkedIn"],
+];
+
+/**
+ * Resuelve únicamente el nombre limpio del sitio original donde se publicó la vacante.
+ */
+export function resolverNombreSitioVacante(info = {}) {
+  const portalRaw = String(
+    info.portal || info.nombrePortal || info.nombre_portal || info.fuente || info.Fuente || ""
+  ).trim();
+  const urlPrimary = String(info.urlOferta || info.URL || info.url || "").trim();
+  const urlSecondary = String(info.urlPostular || "").trim();
+
+  for (const fuente of [portalRaw, urlPrimary, urlSecondary]) {
+    if (!fuente) continue;
+    for (const [regex, nombre] of SITIO_ORIGEN_REGLAS) {
+      if (regex.test(fuente)) return nombre;
+    }
+  }
+
+  if (portalRaw) {
+    const limpio = portalRaw
+      .replace(/\s*\([^)]*\)\s*/g, " ")
+      .replace(/\s+Rep[uú]blica Dominicana$/i, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (limpio) return limpio;
+  }
+
+  for (const u of [urlPrimary, urlSecondary]) {
+    if (!/^https?:\/\//i.test(u)) continue;
+    try {
+      const host = new URL(u).hostname.replace(/^(?:www\.|do\.)/i, "");
+      if (host) return host;
+    } catch {
+      // Ignorar URL inválida
+    }
+  }
+
+  return "";
+}
+
 export function resolverPlataformaVacante(info = {}) {
   const txt = `${info.urlOferta || info.URL || info.url || ""} ${info.urlPostular || ""} ${info.portal || ""} ${info.nombrePortal || info.nombre_portal || ""} ${info.vacante_key || ""}`;
   if (/empleateya\.mt\.gob\.do|mt\.gob\.do|#\/empleo\/|empl[eé]ate\s*ya|empleateya/i.test(txt)) {
@@ -71,16 +174,30 @@ export function resolverPlataformaVacante(info = {}) {
   if (/tuempleord\.do|tu\s*empleo\s*rd|tuempleord/i.test(txt)) {
     return "tuempleord";
   }
+  if (/empleos\.net|empleosnet/i.test(txt)) {
+    return "empleosnet";
+  }
+  if (/enlacelaboralrd\.com|enlace\s*laboral|enlacelaboral/i.test(txt)) {
+    return "enlacelaboral";
+  }
+  if (/toptrabajos\.com|toptrabajos/i.test(txt)) {
+    return "toptrabajos";
+  }
+  if (/curriculum\.do|curriculumdo/i.test(txt)) {
+    return "curriculumdo";
+  }
+  if (/breezy\.hr|breezyhr/i.test(txt)) {
+    return "breezy";
+  }
+  if (/teamtailor\.com|teamtailor/i.test(txt)) {
+    return "teamtailor";
+  }
   return "trabajosdiarios";
 }
 
 function clavesIdConPrefijo(plat, idClean) {
   if (!idClean) return [];
-  if (plat === "empleateya") return [`empleateya:id:${idClean}`, `empleateya:${idClean}`];
-  if (plat === "chiripas") return [`chiripas:id:${idClean}`, `chiripas:${idClean}`];
-  if (plat === "computrabajo") return [`computrabajo:id:${idClean}`, `computrabajo:${idClean}`];
-  if (plat === "aldaba") return [`aldaba:id:${idClean}`, `aldaba:${idClean}`];
-  if (plat === "tuempleord") return [`tuempleord:id:${idClean}`, `tuempleord:${idClean}`];
+  if (PORTALES_CON_PREFIJO_UI.has(plat)) return [`${plat}:id:${idClean}`, `${plat}:${idClean}`];
   return [`id:${idClean}`];
 }
 
@@ -121,6 +238,21 @@ export function obtenerClavesVacanteLocal({ idOferta, urlOferta, urlPostular, pu
       claves.push(...clavesIdConPrefijo("aldaba", mAl[1]));
       break;
     }
+    const mEn = s.match(/(?:\/puesto\/|IdNumPuesto=)(\d+)/i);
+    if (mEn && /empleos\.net/i.test(s)) {
+      claves.push(...clavesIdConPrefijo("empleosnet", mEn[1]));
+      break;
+    }
+    const mEl = s.match(/\/vacantes\/([0-9a-f-]{32,36})(?:[/?#]|$)/i);
+    if (mEl && /enlacelaboralrd\.com/i.test(s)) {
+      claves.push(...clavesIdConPrefijo("enlacelaboral", mEl[1]));
+      break;
+    }
+    const mTt = s.match(/\/do\/empleos\/[^?#]+-([A-Za-z0-9]{6,16})(?:[/?#]|$)/);
+    if (mTt && /toptrabajos\.com/i.test(s)) {
+      claves.push(...clavesIdConPrefijo("toptrabajos", mTt[1]));
+      break;
+    }
     const m = s.match(/\/(?:trabajo|candidatos)(?:\/postular)?\/(\d+)/);
     if (m) {
       claves.push(`id:${m[1]}`);
@@ -157,7 +289,8 @@ export function extraerInfoVacanteItem(item) {
     urlPostular: p.url_postular || item?.url_postular || "",
     puesto: p.Puesto || p.puesto || item?.puesto || "",
     empresa: p.Nombre_Empresa || p.nombre_empresa || p.empresa || p.Empresa || item?.empresa || "",
-    portal: p.portal || item?.portal || p.nombre_portal || item?.nombre_portal || ""
+    portal: p.portal || item?.portal || p.nombre_portal || item?.nombre_portal || "",
+    email: p.email || item?.email || ""
   };
 }
 
@@ -324,7 +457,7 @@ export function esPlataformaConCedula(item) {
     return p.requiere_cedula;
   }
   const u = `${p.url_oferta || p.URL || p.url || item.url_oferta || item.url || ""} ${p.url_postular || item.url_postular || ""} ${p.portal || item.portal || ""}`;
-  return /empleateya\.mt\.gob\.do|mt\.gob\.do|#\/empleo\/|empleate/i.test(u);
+  return /empleateya\.mt\.gob\.do|mt\.gob\.do|#\/empleo\/|empleate|empleos\.net|empleosnet/i.test(u);
 }
 
 /**
@@ -370,8 +503,16 @@ export function esAutomatizacionDisponible(item, usuario = null) {
     }
   }
   const u = `${info.urlPostular || ""} ${info.urlOferta || ""}`;
+  const emailVal = String(info.email || p.email || "").trim();
+  const tieneEmail =
+    /mailto:/i.test(u) ||
+    (emailVal.includes("@") && !/no especificado/i.test(emailVal));
+  if (/buscojobs|corotos\.com|relomote|remotojob|ashbyhq\.com|greenhouse\.io|workable\.com|lever\.co|getonbrd\.com/i.test(u) && !tieneEmail) {
+    return false;
+  }
   return Boolean(
-    info.urlPostular ||
+    tieneEmail ||
+      /breezy\.hr|teamtailor\.com/i.test(u) ||
       /trabajosdiarios\.com\/(?:trabajo|candidatos)/i.test(u) ||
       /chiripas\.com\/empleo\//i.test(u) ||
       /chiripas/i.test(String(info.portal || "")) ||
@@ -381,6 +522,14 @@ export function esAutomatizacionDisponible(item, usuario = null) {
       /aldaba/i.test(String(info.portal || "")) ||
       /tuempleord\.do\/empleo\//i.test(u) ||
       /tu\s*empleo\s*rd|tuempleord/i.test(String(info.portal || "")) ||
+      /empleos\.net\/puesto\//i.test(u) ||
+      /empleos\.net|empleosnet/i.test(String(info.portal || "")) ||
+      /enlacelaboralrd\.com\/vacantes\//i.test(u) ||
+      /enlace\s*laboral|enlacelaboral/i.test(String(info.portal || "")) ||
+      /toptrabajos\.com\/do\/empleos\//i.test(u) ||
+      /toptrabajos/i.test(String(info.portal || "")) ||
+      /curriculum\.do\/empleos\//i.test(u) ||
+      /curriculum\.do|curriculumdo/i.test(String(info.portal || "")) ||
       (/empleateya\.mt\.gob\.do/i.test(u) && (info.idOferta || /[?#&]id=\d+/i.test(u)))
   );
 }
@@ -569,18 +718,7 @@ export function listarEjecucionesAutoUsuario(usuarioId, _syncVersion = 0, { incl
     if (seenCanon.has(keyCanon)) continue;
     seenCanon.add(keyCanon);
     const portalKey = resolverPlataformaVacante(info);
-    const nombrePortalUi =
-      portalKey === "empleateya"
-        ? "Empléate Ya"
-        : portalKey === "chiripas"
-          ? "Chiripas"
-          : portalKey === "computrabajo"
-            ? "Computrabajo"
-            : portalKey === "aldaba"
-              ? "Aldaba"
-              : portalKey === "tuempleord"
-                ? "Tu Empleo RD"
-                : "TrabajosDiarios";
+    const nombrePortalUi = NOMBRE_PORTAL_POR_KEY[portalKey] || String(info.portal || "TrabajosDiarios");
     resultado.push({
       ...est,
       key: keyCanon,

@@ -25,16 +25,8 @@ import {
   liberarJobPollerLocal,
   sincronizarTrabajosActivosUsuario,
   resolverPlataformaVacante,
+  NOMBRE_PORTAL_POR_KEY,
 } from "./vacantesEstadoCache";
-
-const NOMBRE_PORTAL_POR_KEY = {
-  empleateya: "Empléate Ya",
-  chiripas: "Chiripas",
-  computrabajo: "Computrabajo",
-  aldaba: "Aldaba",
-  tuempleord: "Tu Empleo RD",
-  trabajosdiarios: "TrabajosDiarios",
-};
 
 /**
  * Resuelve claves y banderas de plataforma a partir de `infoVac`.
@@ -43,7 +35,7 @@ export function resolverContextoPortalVacante(infoVac = {}) {
   const portalKey = resolverPlataformaVacante(infoVac);
   return {
     portalKey,
-    nombrePortalUi: NOMBRE_PORTAL_POR_KEY[portalKey] || "TrabajosDiarios",
+    nombrePortalUi: NOMBRE_PORTAL_POR_KEY[portalKey] || String(infoVac?.portal || "TrabajosDiarios"),
     esEmpleateYa: portalKey === "empleateya",
     esChiripas: portalKey === "chiripas",
     esComputrabajo: portalKey === "computrabajo",
@@ -422,7 +414,7 @@ export async function ejecutarAutomatizacionVacante({
     } else if (
       res?.requiere_acceso_manual ||
       ["captcha_registro_requerido", "perfil_en_uso"].includes(res?.codigo_estado || res?.resultado?.estado) ||
-      ((portalKey === "aldaba" || portalKey === "tuempleord") &&
+      ((["aldaba", "tuempleord", "curriculumdo", "enlacelaboral"].includes(portalKey)) &&
         (res?.codigo_estado || res?.resultado?.estado) === "pendiente_validacion_correo")
     ) {
       const codManual = res?.codigo_estado || res?.resultado?.estado || "captcha_registro_requerido";

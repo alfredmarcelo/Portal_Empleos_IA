@@ -9,7 +9,7 @@ en EE. UU., LATAM y Worldwide elegibles desde República Dominicana:
 - Working Nomads API (`workingnomads.com/api/exposed_jobs/`)
 - Remotive API (`remotive.com/api/remote-jobs`)
 - RemoteOK API (`remoteok.com/api`)
-- Greenhouse & Ashby ATS públicos (GitLab, Canonical, Linear)
+- Greenhouse ATS público (GitLab, Canonical) — Ashby se gestiona por separado en Scrap_Ashby.py
 """
 
 from __future__ import annotations
@@ -472,7 +472,7 @@ def _fetch_remoteok(session, dias_max: int, _max_paginas: int, cuota: int) -> Li
 def _fetch_ats_publicos(session, dias_max: int, _max_paginas: int, cuota: int) -> List[Dict[str, Any]]:
     res: List[Dict[str, Any]] = []
 
-    # Greenhouse: empresas remotas globales de EE. UU. / Internacionales
+    # Greenhouse: empresas remotas globales de EE. UU. / Internacionales (Ashby vive en Scrap_Ashby.py)
     for slug, empresa_nom in (("gitlab", "GitLab"), ("canonical", "Canonical")):
         data = fetch_json(session, f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true")
         for j in (data or {}).get("jobs", []):
@@ -517,56 +517,6 @@ def _fetch_ats_publicos(session, dias_max: int, _max_paginas: int, cuota: int) -
             )
             if cuota > 0 and len(res) >= cuota:
                 return res
-
-    # Ashby: Linear
-    data_ash = fetch_json(session, "https://api.ashbyhq.com/posting-api/job-board/linear?includeCompensation=true")
-    for j in (data_ash or {}).get("jobs", []):
-        if not j.get("isRemote"):
-            continue
-        titulo = j.get("title") or ""
-        loc = j.get("location") or ""
-        desc = limpiar_html_texto(j.get("descriptionPlain") or j.get("descriptionHtml") or "")
-        elegible, ubic_et = es_elegible_para_rd_remoto(
-            ubicaciones_texto=loc,
-            titulo=titulo,
-            descripcion=desc,
-        )
-        if not elegible:
-            continue
-
-        fecha_pub, dt_pub = parsear_fecha_iso(j.get("publishedAt"))
-        if not es_fecha_en_rango(dt_pub, dias_max):
-            continue
-
-        url_of = j.get("jobUrl") or ""
-        if not url_of:
-            continue
-        comp_txt = (j.get("compensation") or {}).get("compensationTierSummary") or ""
-        sal_m, sueldo_n = construir_salario_estandar(texto_raw=comp_txt, currency="USD")
-        res.append(
-            construir_vacante_estandar(
-                id_oferta=generar_id_estable("ash_linear", url_of, j.get("id")),
-                puesto=titulo,
-                empresa="Linear",
-                ubicacion=ubic_et,
-                provincia="Remoto",
-                ciudad="Americas / Global",
-                pais="Remoto (EE. UU. / Global)",
-                modalidad="Remoto",
-                horario=normalizar_horario_estandar(j.get("employmentType")),
-                salario_mostrado=sal_m,
-                sueldo=sueldo_n,
-                descripcion=desc,
-                fecha_publicacion=fecha_pub,
-                url_oferta=url_of,
-                url_postular=j.get("applyUrl") or url_of,
-                portal="Ashby (Linear)",
-                area=j.get("department") or "General",
-                etiquetas=["Remoto", "Linear", "USD"],
-            )
-        )
-        if cuota > 0 and len(res) >= cuota:
-            break
     return res
 
 
@@ -586,7 +536,7 @@ def ejecutar_scraping_remotos_api(
         ("WorkingNomads", _fetch_workingnomads),
         ("Remotive", _fetch_remotive),
         ("RemoteOK", _fetch_remoteok),
-        ("ATS Públicos (GitLab/Canonical/Linear)", _fetch_ats_publicos),
+        ("ATS Públicos (Greenhouse GitLab/Canonical)", _fetch_ats_publicos),
     ]
 
     # Cuando se especifica `-l`, reparte cuota equitativa entre las 8 APIs para conservar diversidad

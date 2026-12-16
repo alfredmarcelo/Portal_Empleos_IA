@@ -36,6 +36,8 @@ from postulaciones_db import (
 TTL_ACTIVAS_SECONDS = 20 * 60
 _CHIRIPAS_COOLDOWN_SECONDS = 2.5
 _CACHE_ACTIVAS: Dict[str, float] = {}
+_CACHE_ASHBY_BOARDS: Dict[str, Tuple[float, set]] = {}
+_CACHE_ASHBY_TTL_SECONDS = 10 * 60
 _ULTIMO_CHECK_CHIRIPAS: float = 0.0
 
 _HEADERS_HTTP = {
@@ -168,6 +170,46 @@ _MARCADORES_INEXISTENTE_POR_PORTAL: Dict[str, Tuple[str, ...]] = {
         "job not found",
         "no longer accepting applications",
         "position has been filled",
+        "page not found",
+    ),
+    "empleosnet": (
+        "oferta no encontrada",
+        "ya no esta disponible",
+        "puesto cerrado",
+        "ha expirado",
+    ),
+    "enlacelaboral": (
+        "vacante no encontrada",
+        "oferta cerrada",
+        "ya no esta disponible",
+        "pagina no encontrada",
+    ),
+    "toptrabajos": (
+        "esta oferta ya no esta disponible",
+        "oferta expirada",
+        "pagina no encontrada",
+    ),
+    "curriculumdo": (
+        "oferta expirada",
+        "oferta no encontrada",
+        "pagina no encontrada",
+        "ya no esta disponible",
+    ),
+    "breezy": (
+        "position is no longer open",
+        "no longer accepting applications",
+        "job not found",
+        "page not found",
+    ),
+    "teamtailor": (
+        "this job is no longer available",
+        "no longer accepting applications",
+        "page not found",
+    ),
+    "ashby": (
+        "job not found",
+        "this job posting is no longer available",
+        "no longer accepting applications",
         "page not found",
     ),
 }
@@ -326,6 +368,59 @@ async def _verificar_empleateya(
         return {"determinado": False, "existe": True, "codigo_http": status, "motivo": ""}
 
     return {"determinado": True, "existe": True, "codigo_http": status, "motivo": ""}
+
+
+async def _verificar_ashby(
+    client: httpx.AsyncClient,
+    url_oferta: str,
+) -> Dict[str, Any]:
+    """Verifica vigencia en la API pública de Ashby (`jobs.ashbyhq.com/{board}/{job_id}`)."""
+    m = re.search(r"ashbyhq\.com/([^/]+)/([0-9a-f-]{8,}|[^/?#]+)", url_oferta or "", re.IGNORECASE)
+    if not m:
+        return {"determinado": False, "existe": True, "codigo_http": None, "motivo": ""}
+    board, job_id = m.group(1), m.group(2).lower()
+    if job_id == "application":
+        return {"determinado": False, "existe": True, "codigo_http": None, "motivo": ""}
+
+    ahora = time.monotonic()
+    cached = _CACHE_ASHBY_BOARDS.get(board)
+    ids_activos: Optional[set] = None
+    if cached and (ahora - cached[0]) < _CACHE_ASHBY_TTL_SECONDS:
+        ids_activos = cached[1]
+    else:
+        api_url = f"https://api.ashbyhq.com/posting-api/job-board/{board}"
+        try:
+            resp = await client.get(api_url)
+        except Exception:
+            return {"determinado": False, "existe": True, "codigo_http": None, "motivo": ""}
+        if resp.status_code in (404, 410):
+            return {
+                "determinado": True,
+                "existe": False,
+                "codigo_http": resp.status_code,
+                "motivo": f"Esta vacante ya no existe en Ashby (HTTP {resp.status_code}).",
+            }
+        if resp.status_code != 200:
+            return {"determinado": False, "existe": True, "codigo_http": resp.status_code, "motivo": ""}
+        try:
+            data = resp.json()
+            ids_activos = {
+                str(j.get("id") or "").lower()
+                for j in (data.get("jobs") or [])
+                if isinstance(j, dict) and j.get("isListed") is not False and j.get("id")
+            }
+            _CACHE_ASHBY_BOARDS[board] = (ahora, ids_activos)
+        except Exception:
+            return {"determinado": False, "existe": True, "codigo_http": resp.status_code, "motivo": ""}
+
+    if job_id in ids_activos:
+        return {"determinado": True, "existe": True, "codigo_http": 200, "motivo": ""}
+    return {
+        "determinado": True,
+        "existe": False,
+        "codigo_http": 404,
+        "motivo": "Esta vacante fue cerrada o retirada del tablero público de Ashby.",
+    }
 
 
 async def _verificar_portal_html(
@@ -509,6 +604,8 @@ async def verificar_existencia_vacante_en_portal(
     try:
         if plat == "empleateya":
             res = await _verificar_empleateya(cli, id_oferta=id_oferta, url_oferta=url_obj)
+        elif plat == "ashby":
+            res = await _verificar_ashby(cli, url_oferta=url_obj)
         else:
             res = await _verificar_portal_html(
                 cli,

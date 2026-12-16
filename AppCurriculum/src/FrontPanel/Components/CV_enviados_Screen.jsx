@@ -91,7 +91,7 @@ export default function CV_enviados_Screen() {
   const [filtroVista, setFiltroVista] = useState("todos");
   const [selectedKey, setSelectedKey] = useState(null);
   const [notaDraft, setNotaDraft] = useState("");
-  const [feedbackSeg, setFeedbackSeg] = useState("");
+  const [feedbackSeg, setFeedbackSeg] = useState(null);
   const viewerRef = useRef(null);
 
   useEffect(() => {
@@ -164,7 +164,7 @@ export default function CV_enviados_Screen() {
     } else {
       setNotaDraft("");
     }
-    setFeedbackSeg("");
+    setFeedbackSeg(null);
   }, [seleccionActual?.vacante_key]);
 
   const handleRecargar = async () => {
@@ -180,7 +180,7 @@ export default function CV_enviados_Screen() {
   const handleActualizarSeguimiento = async (nuevoEstado, notaOpcional = undefined) => {
     if (!usuarioId || !seleccionActual || guardandoSeg) return;
     setGuardandoSeg(true);
-    setFeedbackSeg("");
+    setFeedbackSeg(null);
     try {
       const res = await actualizarSeguimientoPostulacion({
         usuarioId,
@@ -192,10 +192,16 @@ export default function CV_enviados_Screen() {
       if (res?.ok && res?.item) {
         actualizarSeguimientoLocalPostulada(usuarioId, res.item);
         setSelectedKey(clavePostulada(res.item));
-        setFeedbackSeg(`Marcada como "${ESTADOS_META[nuevoEstado]?.label || nuevoEstado}".`);
+        setFeedbackSeg({
+          texto: `Marcada como "${ESTADOS_META[nuevoEstado]?.label || nuevoEstado}".`,
+          ok: true,
+        });
       }
     } catch (err) {
-      setFeedbackSeg(err?.message || "No se pudo actualizar el seguimiento.");
+      setFeedbackSeg({
+        texto: err?.message || "No se pudo actualizar el seguimiento.",
+        ok: false,
+      });
     } finally {
       setGuardandoSeg(false);
     }
@@ -371,7 +377,7 @@ export default function CV_enviados_Screen() {
         <div id="CV_ScreenViewer" ref={viewerRef}>
           {!seleccionActual ? (
             <div className="CV-Viewer-Empty">
-              <FiFileText size={32} />
+              <FiFileText size={40} className="CV-Viewer-Empty-Icon" />
               <h3>{cargando ? "Cargando CVs enviados..." : "Ningún CV seleccionado"}</h3>
               <p>
                 {todasPostuladas.length === 0 && !cargando
@@ -435,7 +441,11 @@ export default function CV_enviados_Screen() {
               <div className="CV-Seguimiento-Panel">
                 <div className="CV-Seguimiento-Top">
                   <span className="CV-Section-Title">Estado de seguimiento</span>
-                  {feedbackSeg && <span className="CV-Seguimiento-Feedback">{feedbackSeg}</span>}
+                  {feedbackSeg && (
+                    <span className={`CV-Seguimiento-Feedback ${feedbackSeg.ok ? "" : "is-error"}`.trim()}>
+                      {feedbackSeg.texto}
+                    </span>
+                  )}
                 </div>
                 <div className="CV-Seguimiento-Btns">
                   <button

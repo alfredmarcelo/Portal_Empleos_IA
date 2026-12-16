@@ -5,6 +5,8 @@ import { IoDocumentTextOutline, IoPersonOutline, IoMailOutline, IoCallOutline, I
 import { FiPlus, FiTrash2, FiCopy, FiDownload, FiCheck, FiX, FiUploadCloud, FiSave, FiRotateCcw } from "react-icons/fi";
 import { SiMongodb } from "react-icons/si";
 import { CgSpinner } from "react-icons/cg";
+import CV_Calidad_Panel from "./CV_Calidad_Panel";
+import { resumenVinetas, VERBOS_SUGERIDOS } from "./cvCalidad";
 
 
 async function apiFetch(path, options = {}) {
@@ -27,6 +29,46 @@ async function apiFetch(path, options = {}) {
         }
     }
     return null;
+}
+
+function calcularMejorasBeautify(antesCv, despuesCv) {
+    const mejoras = [];
+    const a = antesCv?.datos || {};
+    const d = despuesCv?.datos || {};
+    if (String(d.profesionTitulo || "").trim() !== String(a.profesionTitulo || "").trim() ||
+        String(despuesCv?.profesion || "").trim() !== String(antesCv?.profesion || "").trim()) {
+        mejoras.push("Titular y encabezado profesional optimizados");
+    }
+    if (String(d.resumen || "").trim() !== String(a.resumen || "").trim()) {
+        mejoras.push("Resumen profesional reestructurado y pulido");
+    }
+    const expA = Array.isArray(a.experiencia) ? a.experiencia : [];
+    const expD = Array.isArray(d.experiencia) ? d.experiencia : [];
+    const expEditadas = expD.filter((it, idx) =>
+        String(it?.descripcion || "").trim() !== String(expA[idx]?.descripcion || "").trim() ||
+        String(it?.puesto || "").trim() !== String(expA[idx]?.puesto || "").trim()
+    ).length;
+    if (expEditadas > 0) {
+        mejoras.push(`Experiencia laboral mejorada en ${expEditadas} puesto(s)`);
+    }
+    const habA = JSON.stringify((a.habilidades || []).map(x => String(x || "").trim()));
+    const habD = JSON.stringify((d.habilidades || []).map(x => String(x || "").trim()));
+    if (habA !== habD) {
+        mejoras.push("Habilidades estandarizadas y deduplicadas");
+    }
+    if ((d.certificaciones || []).length > (a.certificaciones || []).length) {
+        mejoras.push("Certificaciones y cursos organizados en su sección");
+    }
+    if ((d.idiomas || []).length > (a.idiomas || []).length) {
+        mejoras.push("Idiomas extraídos y organizados");
+    }
+    if (JSON.stringify(d.proyectos || []) !== JSON.stringify(a.proyectos || []) && (d.proyectos || []).length > 0) {
+        mejoras.push("Proyectos destacados reestructurados");
+    }
+    if (JSON.stringify(d.enlaces || {}) !== JSON.stringify(a.enlaces || {})) {
+        mejoras.push("Enlaces profesionales organizados");
+    }
+    return mejoras;
 }
 
 function generarCvVacio() {
@@ -222,7 +264,7 @@ html, body {
     padding: 0;
     background: #ffffff;
     color: #0f172a;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-family: var(--font-body);
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
 }
@@ -260,7 +302,7 @@ html, body {
     padding: 0;
     background: #ffffff;
     color: #0f172a;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-family: var(--font-body);
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
 }
@@ -659,7 +701,7 @@ function construirBloquesCv({ formato, datos, listaEnlaces, tieneProyectos, tien
         }
 
         if (expValida.length > 0) {
-            expValida.forEach((exp, i) => {
+            ordenarCronologicoInverso(expValida).forEach((exp, i) => {
                 const { headBullets, extraChunks } = dividirBulletsEntrada(exp.descripcion);
                 bloques.push({
                     id: `func-exp-${i}`,
@@ -710,7 +752,7 @@ function construirBloquesCv({ formato, datos, listaEnlaces, tieneProyectos, tien
         }
 
         if (eduValida.length > 0) {
-            eduValida.forEach((edu, i) => {
+            ordenarCronologicoInverso(eduValida).forEach((edu, i) => {
                 bloques.push({
                     id: `func-edu-${i}`,
                     blockKind: i === 0 ? "section" : "cont",
@@ -871,7 +913,7 @@ function construirBloquesCv({ formato, datos, listaEnlaces, tieneProyectos, tien
     }
 
     if (eduValida.length > 0) {
-        eduValida.forEach((edu, i) => {
+        ordenarCronologicoInverso(eduValida).forEach((edu, i) => {
             bloques.push({
                 id: `harv-edu-${i}`,
                 blockKind: i === 0 ? "section" : "cont",
@@ -895,7 +937,7 @@ function construirBloquesCv({ formato, datos, listaEnlaces, tieneProyectos, tien
     }
 
     if (expValida.length > 0) {
-        expValida.forEach((exp, i) => {
+        ordenarCronologicoInverso(expValida).forEach((exp, i) => {
             const { headBullets, extraChunks } = dividirBulletsEntrada(exp.descripcion);
             bloques.push({
                 id: `harv-exp-${i}`,
@@ -1069,9 +1111,13 @@ export default function Curriculum_screen() {
     const [beautifyInfo, setBeautifyInfo] = useState(null);
     const [beautifyError, setBeautifyError] = useState("");
     const [showOptionalSections, setShowOptionalSections] = useState(false);
+    const [highlightedSection, setHighlightedSection] = useState("");
+    const [openVerbsExpIdx, setOpenVerbsExpIdx] = useState(null);
     const fileInputRef = useRef(null);
     const previewScrollRef = useRef(null);
     const measureHostRef = useRef(null);
+    const editorScrollRef = useRef(null);
+    const highlightTimerRef = useRef(null);
     const [sheetWidth, setSheetWidth] = useState(780);
     const [paginatedIndices, setPaginatedIndices] = useState([]);
 
@@ -1122,7 +1168,40 @@ export default function Curriculum_screen() {
         setSaveSuccess(false);
         setBeautifyError("");
         setShowOptionalSections(false);
+        setOpenVerbsExpIdx(null);
+        setHighlightedSection("");
     }, [selectedCvId]);
+
+    const irASeccionCv = (seccion) => {
+        if (!seccion) return;
+        if (seccion === "enlaces") {
+            setShowOptionalSections(true);
+        }
+        setTimeout(() => {
+            const container = editorScrollRef.current;
+            if (!container) return;
+            const target = container.querySelector(`[data-cv-section="${seccion}"]`);
+            if (!target) return;
+            target.scrollIntoView({ behavior: "smooth", block: "start" });
+            setHighlightedSection(seccion);
+            if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+            highlightTimerRef.current = setTimeout(() => setHighlightedSection(""), 1600);
+            const focusEl = target.querySelector("input, textarea");
+            if (focusEl && typeof focusEl.focus === "function") {
+                focusEl.focus({ preventScroll: true });
+            }
+        }, 45);
+    };
+
+    const insertarVerboEnExperiencia = (idx, verbo) => {
+        const actual = String(datos?.experiencia?.[idx]?.descripcion || "");
+        const trimmed = actual.replace(/\s+$/, "");
+        const nuevaDesc = trimmed ? `${trimmed}\n• ${verbo} ` : `• ${verbo} `;
+        actualizarExperiencia(idx, "descripcion", nuevaDesc);
+    };
+
+    const palabrasResumen = String(datos.resumen || "").trim().split(/\s+/).filter(Boolean).length;
+    const cantidadHabilidades = (datos.habilidades || []).filter((h) => String(h || "").trim()).length;
 
     const cambiarFormato = (nuevoFormato) => {
         setFormato(nuevoFormato);
@@ -1136,6 +1215,7 @@ export default function Curriculum_screen() {
         setBeautifyError("");
 
         const snapshotPrevio = JSON.parse(JSON.stringify(cvActual));
+        const teniaCambiosPrevios = Boolean(hasUnsavedChanges);
         const isBrowser = typeof window !== "undefined";
         const hostname = isBrowser ? window.location.hostname : "127.0.0.1";
         const endpoints = [
@@ -1174,17 +1254,31 @@ export default function Curriculum_screen() {
                 return;
             }
 
-            actualizarCvActual(cv => ({
-                ...cv,
-                profesion: result.cv.profesion || cv.profesion,
-                datos: result.cv.datos || cv.datos
-            }));
+            const cvFinal = {
+                ...cvActual,
+                profesion: result.cv.profesion || cvActual.profesion,
+                datos: result.cv.datos || cvActual.datos
+            };
+            const mejorasBackend = Array.isArray(result.mejoras_realizadas) ? result.mejoras_realizadas : [];
+            const mejorasDetectadas = mejorasBackend.length > 0
+                ? mejorasBackend
+                : calcularMejorasBeautify(snapshotPrevio, cvFinal);
+
+            if (mejorasDetectadas.length > 0) {
+                actualizarCvActual(cv => ({
+                    ...cv,
+                    profesion: result.cv.profesion || cv.profesion,
+                    datos: result.cv.datos || cv.datos
+                }));
+            }
 
             setBeautifyInfo({
                 cvId: cvActual.id,
                 model: result.model_used || "IA local",
                 camposExtra: Array.isArray(result.campos_extra_activos) ? result.campos_extra_activos : [],
-                snapshot: snapshotPrevio
+                mejoras: mejorasDetectadas,
+                snapshot: snapshotPrevio,
+                hadUnsavedChanges: teniaCambiosPrevios
             });
         } catch (err) {
             console.error("Error embelleciendo CV:", err);
@@ -1197,11 +1291,13 @@ export default function Curriculum_screen() {
     const deshacerEmbellecimiento = () => {
         if (!beautifyInfo?.snapshot) return;
         const snap = beautifyInfo.snapshot;
+        const teniaPrevios = Boolean(beautifyInfo.hadUnsavedChanges);
         setCurriculums(prev =>
             (Array.isArray(prev) ? prev : []).map(c => String(c?.id) === String(snap.id) ? snap : c)
         );
         setBeautifyInfo(null);
-        setHasUnsavedChanges(false);
+        setBeautifyError("");
+        setHasUnsavedChanges(teniaPrevios);
     };
 
     // Guardado manual explícito a MongoDB (activado por botón o Ctrl+S)
@@ -1761,7 +1857,7 @@ ${clone.innerHTML}
                                 className={`btn-beautify-cv ${isBeautifying ? "beautifying" : ""}`}
                                 onClick={embellecerConIA}
                                 disabled={isBeautifying || isSaving}
-                                title="Reestructurar y mejorar el texto del currículum con IA local (sin inventar datos)"
+                                title="Reestructurar y mejorar el texto del currículum"
                             >
                                 {isBeautifying ? (
                                     <>
@@ -1822,8 +1918,86 @@ ${clone.innerHTML}
                         </div>
                     </div>
 
+                    {mostrarBannerBeautify && (
+                        <div className={`beautify-status-bar ${beautifyError ? "beautify-status-error" : "beautify-status-ok"}`}>
+                            {beautifyError ? (
+                                <>
+                                    <span className="beautify-status-text">{beautifyError}</span>
+                                    <button
+                                        type="button"
+                                        className="beautify-status-action"
+                                        onClick={() => setBeautifyError("")}
+                                        title="Cerrar aviso"
+                                    >
+                                        <FiX size={12} />
+                                        <span>Cerrar</span>
+                                    </button>
+                                </>
+                            ) : (
+                                <>
+                                    <div className="beautify-status-body">
+                                        <div className="beautify-status-head">
+                                            <IoSparklesOutline size={14} className="beautify-status-icon" />
+                                            <strong>
+                                                {beautifyInfo?.mejoras?.length
+                                                    ? "Mejoras aplicadas al CV"
+                                                    : "Revisión completada"}
+                                            </strong>
+                                            {beautifyInfo?.mejoras?.length > 0 && (
+                                                <span className="beautify-count-badge">
+                                                    {beautifyInfo.mejoras.length}{" "}
+                                                    {beautifyInfo.mejoras.length === 1 ? "mejora" : "mejoras"}
+                                                </span>
+                                            )}
+                                        </div>
+                                        {beautifyInfo?.mejoras?.length > 0 ? (
+                                            <ul className="beautify-improvements-list">
+                                                {beautifyInfo.mejoras.map((item, idx) => (
+                                                    <li key={idx} className="beautify-improvement-item">
+                                                        <FiCheck size={11} />
+                                                        <span>{item}</span>
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        ) : (
+                                            <span className="beautify-status-text">
+                                                El contenido ya estaba bien estructurado y no requirió cambios.
+                                            </span>
+                                        )}
+                                    </div>
+                                    <div className="beautify-status-actions">
+                                        <button
+                                            type="button"
+                                            className="beautify-status-action is-remove"
+                                            onClick={deshacerEmbellecimiento}
+                                            title="Descartar las mejoras aplicadas y restaurar el CV anterior"
+                                        >
+                                            <FiRotateCcw size={12} />
+                                            <span>Remover resultado</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="beautify-status-dismiss"
+                                            onClick={() => setBeautifyInfo(null)}
+                                            title="Mantener mejoras y ocultar resumen"
+                                            aria-label="Ocultar resumen de mejoras"
+                                        >
+                                            <FiX size={13} />
+                                        </button>
+                                    </div>
+                                </>
+                            )}
+                        </div>
+                    )}
+
                     {/* Scroll del formulario */}
-                    <div className="editor-scroll">
+                    <div className="editor-scroll" ref={editorScrollRef}>
+                        <CV_Calidad_Panel
+                            datos={datos}
+                            paginas={pagesIndicesToRender.length}
+                            onIrSeccion={irASeccionCv}
+                        />
+
                         {/* Nombre del CV */}
                         <div className="form-section">
                             <label className="form-section-title">
@@ -1834,54 +2008,78 @@ ${clone.innerHTML}
                                 type="text"
                                 value={cvActual?.nombre || ""}
                                 onChange={(e) => actualizarNombreCv(e.target.value)}
-                                placeholder="Ej: CV para Tech"
+                                placeholder="Ej: CV para Soporte TI / Analista (personaliza por puesto)"
                             />
                         </div>
 
                         {/* Datos Personales */}
-                        <div className="form-section">
+                        <div
+                            className={`form-section ${highlightedSection === "datos" ? "is-section-highlight" : ""}`}
+                            data-cv-section="datos"
+                        >
                             <label className="form-section-title">
                                 <IoPersonOutline size={14} /> Datos Personales
                             </label>
                             <div className="form-row">
-                                <input className="form-input" type="text" placeholder="Nombre completo"
+                                <input className="form-input" type="text" placeholder="Nombre y apellido"
                                     value={datos.nombreCompleto || ""} onChange={(e) => actualizarDato("nombreCompleto", e.target.value)} />
-                                <input className="form-input" type="text" placeholder="Profesión / Título"
+                                <input className="form-input" type="text" placeholder="Titular / Cargo objetivo"
                                     value={datos.profesionTitulo || ""} onChange={(e) => actualizarDato("profesionTitulo", e.target.value)} />
                             </div>
                             <div className="form-row">
                                 <div className="form-input-icon-wrap">
                                     <IoMailOutline size={14} className="form-input-icon" />
-                                    <input className="form-input form-input-with-icon" type="email" placeholder="Email"
+                                    <input className="form-input form-input-with-icon" type="email" placeholder="Correo profesional (nombre.apellido@...)"
                                         value={datos.email || ""} onChange={(e) => actualizarDato("email", e.target.value)} />
                                 </div>
                                 <div className="form-input-icon-wrap">
                                     <IoCallOutline size={14} className="form-input-icon" />
-                                    <input className="form-input form-input-with-icon" type="tel" placeholder="Teléfono"
+                                    <input className="form-input form-input-with-icon" type="tel" placeholder="Teléfono (ej. 809-555-0000)"
                                         value={datos.telefono || ""} onChange={(e) => actualizarDato("telefono", e.target.value)} />
                                 </div>
                             </div>
                             <div className="form-input-icon-wrap">
                                 <IoLocationOutline size={14} className="form-input-icon" />
-                                <input className="form-input form-input-with-icon" type="text" placeholder="Ubicación"
+                                <input className="form-input form-input-with-icon" type="text" placeholder="Ciudad y país (ej. Santo Domingo, RD — evita dirección exacta)"
                                     value={datos.ubicacion || ""} onChange={(e) => actualizarDato("ubicacion", e.target.value)} />
                             </div>
                         </div>
 
                         {/* Resumen Profesional */}
-                        <div className="form-section">
-                            <label className="form-section-title">
-                                <IoSparklesOutline size={14} /> Resumen Profesional
-                            </label>
-                            <textarea className="form-textarea" rows={3} placeholder="Breve descripción de tu perfil profesional..."
-                                value={datos.resumen || ""} onChange={(e) => actualizarDato("resumen", e.target.value)} />
+                        <div
+                            className={`form-section ${highlightedSection === "resumen" ? "is-section-highlight" : ""}`}
+                            data-cv-section="resumen"
+                        >
+                            <div className="form-section-header-row">
+                                <label className="form-section-title">
+                                    <IoSparklesOutline size={14} /> Resumen Profesional
+                                </label>
+                                <span className={`cv-field-hint ${palabrasResumen >= 30 && palabrasResumen <= 90 ? "is-ok" : ""}`}>
+                                    {palabrasResumen} palabras · ideal 30–90
+                                </span>
+                            </div>
+                            <textarea
+                                className="form-textarea"
+                                rows={3}
+                                placeholder="Ej: Especialista en [área] con [X] años de experiencia en [herramientas]. Logré [resultado medible]. Evita frases genéricas como 'soy proactivo'."
+                                value={datos.resumen || ""}
+                                onChange={(e) => actualizarDato("resumen", e.target.value)}
+                            />
                         </div>
 
                         {/* Habilidades */}
-                        <div className="form-section">
-                            <label className="form-section-title">
-                                <IoStarOutline size={14} /> Habilidades
-                            </label>
+                        <div
+                            className={`form-section ${highlightedSection === "habilidades" ? "is-section-highlight" : ""}`}
+                            data-cv-section="habilidades"
+                        >
+                            <div className="form-section-header-row">
+                                <label className="form-section-title">
+                                    <IoStarOutline size={14} /> Habilidades
+                                </label>
+                                <span className={`cv-field-hint ${cantidadHabilidades >= 6 && cantidadHabilidades <= 15 ? "is-ok" : ""}`}>
+                                    {cantidadHabilidades}/15 · ideal 6–15 palabras clave ATS
+                                </span>
+                            </div>
                             <div className="chips-container">
                                 {(datos.habilidades || []).map((skill, idx) => (
                                     <span className="chip" key={idx}>
@@ -1891,7 +2089,7 @@ ${clone.innerHTML}
                                 ))}
                             </div>
                             <div className="form-row">
-                                <input className="form-input" type="text" placeholder="Agregar habilidad..."
+                                <input className="form-input" type="text" placeholder="Ej: Excel avanzado, SAP, Python, Gestión de inventario..."
                                     value={nuevaHabilidad} onChange={(e) => setNuevaHabilidad(e.target.value)}
                                     onKeyDown={(e) => e.key === "Enter" && agregarHabilidad()} />
                                 <button type="button" className="btn-add-small" onClick={agregarHabilidad} title="Agregar habilidad"><FiPlus size={14} /></button>
@@ -1899,37 +2097,97 @@ ${clone.innerHTML}
                         </div>
 
                         {/* Experiencia Laboral */}
-                        <div className="form-section">
-                            <label className="form-section-title">
-                                <IoBriefcaseOutline size={14} /> Experiencia Laboral
-                            </label>
-                            {(datos.experiencia || []).map((exp, idx) => (
-                                <div className="form-subsection" key={idx}>
-                                    <div className="form-subsection-header">
-                                        <span className="form-subsection-number">{idx + 1}</span>
-                                        <button type="button" className="btn-remove-mini" onClick={() => eliminarExperiencia(idx)} title="Eliminar experiencia">
-                                            <FiTrash2 size={12} />
-                                        </button>
+                        <div
+                            className={`form-section ${highlightedSection === "experiencia" ? "is-section-highlight" : ""}`}
+                            data-cv-section="experiencia"
+                        >
+                            <div className="form-section-header-row">
+                                <label className="form-section-title">
+                                    <IoBriefcaseOutline size={14} /> Experiencia Laboral
+                                </label>
+                                <span className="cv-field-hint">
+                                    Fórmula XYZ: Verbo + Qué hiciste + Cifra real
+                                </span>
+                            </div>
+                            {(datos.experiencia || []).map((exp, idx) => {
+                                const statsBul = resumenVinetas(exp.descripcion);
+                                const verbosAbierto = openVerbsExpIdx === idx;
+                                return (
+                                    <div className="form-subsection" key={idx}>
+                                        <div className="form-subsection-header">
+                                            <span className="form-subsection-number">{idx + 1}</span>
+                                            <button type="button" className="btn-remove-mini" onClick={() => eliminarExperiencia(idx)} title="Eliminar experiencia">
+                                                <FiTrash2 size={12} />
+                                            </button>
+                                        </div>
+                                        <input className="form-input" placeholder="Puesto" value={exp.puesto}
+                                            onChange={(e) => actualizarExperiencia(idx, "puesto", e.target.value)} />
+                                        <div className="form-row">
+                                            <input className="form-input" placeholder="Empresa" value={exp.empresa}
+                                                onChange={(e) => actualizarExperiencia(idx, "empresa", e.target.value)} />
+                                            <input className="form-input form-input-sm" placeholder="Ej: Ene 2023 – Presente" value={exp.periodo}
+                                                onChange={(e) => actualizarExperiencia(idx, "periodo", e.target.value)} />
+                                        </div>
+                                        <textarea
+                                            className="form-textarea"
+                                            rows={3}
+                                            placeholder={"• Verbo de acción + qué hiciste + resultado medible (1 por línea)\n• Ej: Reduje 35% los reclamos capacitando a 8 agentes..."}
+                                            value={exp.descripcion}
+                                            onChange={(e) => actualizarExperiencia(idx, "descripcion", e.target.value)}
+                                        />
+                                        <div className="cv-exp-footer">
+                                            <div className="cv-exp-metrics">
+                                                <span className={`cv-exp-metric-pill ${statsBul.total >= 3 && statsBul.total <= 6 ? "is-ok" : ""}`}>
+                                                    {statsBul.total} {statsBul.total === 1 ? "viñeta" : "viñetas"}
+                                                </span>
+                                                <span className={`cv-exp-metric-pill ${statsBul.total > 0 && statsBul.conVerbo === statsBul.total ? "is-ok" : ""}`}>
+                                                    {statsBul.conVerbo} verbo{statsBul.conVerbo === 1 ? "" : "s"}
+                                                </span>
+                                                <span className={`cv-exp-metric-pill ${statsBul.conCifra > 0 ? "is-ok" : ""}`}>
+                                                    {statsBul.conCifra} cifra{statsBul.conCifra === 1 ? "" : "s"}
+                                                </span>
+                                                {statsBul.debiles > 0 && (
+                                                    <span className="cv-exp-metric-pill is-warn" title="Evita 'Responsable de...' o 'Ayudé en...'">
+                                                        {statsBul.debiles} frase débil
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <button
+                                                type="button"
+                                                className={`cv-verb-toggle ${verbosAbierto ? "active" : ""}`}
+                                                onClick={() => setOpenVerbsExpIdx(verbosAbierto ? null : idx)}
+                                                title="Insertar un verbo de acción al final como nueva viñeta"
+                                            >
+                                                + Verbos XYZ
+                                            </button>
+                                        </div>
+                                        {verbosAbierto && (
+                                            <div className="cv-verb-picker">
+                                                {VERBOS_SUGERIDOS.slice(0, 12).map((v) => (
+                                                    <button
+                                                        type="button"
+                                                        key={v}
+                                                        className="cv-verb-chip"
+                                                        onClick={() => insertarVerboEnExperiencia(idx, v)}
+                                                    >
+                                                        + {v}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        )}
                                     </div>
-                                    <input className="form-input" placeholder="Puesto" value={exp.puesto}
-                                        onChange={(e) => actualizarExperiencia(idx, "puesto", e.target.value)} />
-                                    <div className="form-row">
-                                        <input className="form-input" placeholder="Empresa" value={exp.empresa}
-                                            onChange={(e) => actualizarExperiencia(idx, "empresa", e.target.value)} />
-                                        <input className="form-input form-input-sm" placeholder="Período" value={exp.periodo}
-                                            onChange={(e) => actualizarExperiencia(idx, "periodo", e.target.value)} />
-                                    </div>
-                                    <textarea className="form-textarea" rows={3} placeholder="• Acción realizada y logro cuantificado...\n• Proyecto implementado..."
-                                        value={exp.descripcion} onChange={(e) => actualizarExperiencia(idx, "descripcion", e.target.value)} />
-                                </div>
-                            ))}
+                                );
+                            })}
                             <button type="button" className="btn-add-section" onClick={agregarExperiencia}>
                                 <FiPlus size={14} /> Agregar experiencia
                             </button>
                         </div>
 
                         {/* Educación */}
-                        <div className="form-section">
+                        <div
+                            className={`form-section ${highlightedSection === "educacion" ? "is-section-highlight" : ""}`}
+                            data-cv-section="educacion"
+                        >
                             <label className="form-section-title">
                                 <IoSchoolOutline size={14} /> Educación
                             </label>
@@ -1946,7 +2204,7 @@ ${clone.innerHTML}
                                     <div className="form-row">
                                         <input className="form-input" placeholder="Institución / Universidad" value={edu.institucion}
                                             onChange={(e) => actualizarEducacion(idx, "institucion", e.target.value)} />
-                                        <input className="form-input form-input-sm" placeholder="Período" value={edu.periodo}
+                                        <input className="form-input form-input-sm" placeholder="Año o 'En curso'" value={edu.periodo}
                                             onChange={(e) => actualizarEducacion(idx, "periodo", e.target.value)} />
                                     </div>
                                 </div>
@@ -2043,7 +2301,10 @@ ${clone.innerHTML}
 
                         {/* Enlaces Profesionales */}
                         {(tieneEnlaces || showOptionalSections) && (
-                            <div className="form-section">
+                            <div
+                                className={`form-section ${highlightedSection === "enlaces" ? "is-section-highlight" : ""}`}
+                                data-cv-section="enlaces"
+                            >
                                 <label className="form-section-title">
                                     <IoLinkOutline size={14} /> Enlaces Profesionales
                                 </label>

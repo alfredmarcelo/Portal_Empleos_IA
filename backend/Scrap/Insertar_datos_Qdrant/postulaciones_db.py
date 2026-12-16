@@ -63,6 +63,16 @@ _PORTALES_INFO = (
     ("computrabajo", "Computrabajo", ("computrabajo.com", "computrabajo")),
     ("aldaba", "Aldaba", ("aldaba.com", "aldaba")),
     ("tuempleord", "Tu Empleo RD", ("tuempleord.do", "tuempleord", "tu empleo")),
+    ("empleosnet", "Empleos.Net RD", ("empleos.net", "empleosnet")),
+    ("enlacelaboral", "Enlace Laboral RD", ("enlacelaboralrd.com", "enlace laboral", "enlacelaboral")),
+    ("toptrabajos", "TopTrabajos RD", ("toptrabajos.com", "toptrabajos")),
+    ("curriculumdo", "Curriculum.do", ("curriculum.do", "curriculumdo")),
+    ("losclasificadosrd", "Los Clasificados RD", ("losclasificadosrd.com", "los clasificados rd", "losclasificadosrd")),
+    ("talentosrd", "TalentosRD", ("talentosrd.com", "talentosrd")),
+    ("relomote", "ReLomote", ("relomote.com", "relomote")),
+    ("aworkado", "Aworkado", ("aworkado.co", "aworkado")),
+    ("kickstartremote", "Kickstart Remote", ("kickstartremote.com", "kickstart remote", "kickstartremote")),
+    ("wellfound", "Wellfound", ("wellfound.com", "wellfound")),
     ("buscojobs", "Buscojobs RD", ("buscojobs.com.do", "buscojobs")),
     ("vacantesrd", "VacantesRD", ("vacantesrd.com", "vacantesrd")),
     ("corotos", "Corotos", ("corotos.com.do", "corotos")),
@@ -78,10 +88,62 @@ _PORTALES_INFO = (
     ("workingnomads", "WorkingNomads", ("workingnomads.com", "workingnomads")),
     ("remotive", "Remotive", ("remotive.com", "remotive")),
     ("remoteok", "RemoteOK", ("remoteok.com", "remoteok")),
+    ("breezy", "BreezyHR", ("breezy.hr", "breezyhr")),
+    ("teamtailor", "Teamtailor", ("teamtailor.com", "teamtailor")),
     ("greenhouse", "Greenhouse", ("greenhouse.io", "greenhouse")),
     ("ashby", "Ashby", ("ashbyhq.com", "ashby")),
 )
 _PORTAL_DISPLAY_MAP = {slug: nom for slug, nom, _ in _PORTALES_INFO}
+PORTALES_CON_PREFIJO_ID = frozenset({
+    "empleateya", "chiripas", "computrabajo", "aldaba", "tuempleord",
+    "empleosnet", "enlacelaboral", "toptrabajos", "curriculumdo",
+    "losclasificadosrd", "aworkado", "kickstartremote", "wellfound",
+    "breezy", "teamtailor", "ashby",
+})
+PORTALES_SIEMPRE_AUTOMATIZABLES = frozenset({
+    "trabajosdiarios", "empleateya", "chiripas", "computrabajo", "aldaba",
+    "tuempleord", "empleosnet", "enlacelaboral", "toptrabajos", "curriculumdo",
+    "breezy", "teamtailor",
+})
+PORTALES_BLOQUEADOS_CAPTCHA_O_PAGO = frozenset({
+    "buscojobs", "corotos", "relomote", "remotojob", "vacantesrd", "talentosrd",
+    "greenhouse", "ashby", "getonbrd",
+})
+
+
+def es_oferta_automatizable(
+    url_oferta: str = "",
+    url_postular: str = "",
+    nombre_portal: str = "",
+    email: str = "",
+) -> Tuple[bool, str]:
+    """
+    Fuente única de verdad sobre si una vacante es automatizable sin evadir CAPTCHA, WAF o pago.
+    Retorna `(True, canal_slug)` o `(False, motivo_slug)`.
+    """
+    u_of = str(url_oferta or "").strip()
+    u_post = str(url_postular or "").strip()
+    blob_urls = f"{u_of} {u_post}".lower()
+
+    # Destinos ATS directos sin CAPTCHA tienen prioridad sobre agregadores (RemoteJobify, Aworkado, etc.)
+    if "breezy.hr" in blob_urls:
+        return True, "breezy"
+    if "teamtailor.com" in blob_urls:
+        return True, "teamtailor"
+
+    # Destino directo por correo electrónico válido
+    em = str(email or "").strip()
+    if "mailto:" in u_post.lower() or ("@" in em and "no especificado" not in em.lower()):
+        return True, "correo_directo"
+    if "@" in u_post and " " not in u_post and "." in u_post.split("@", 1)[-1]:
+        return True, "correo_directo"
+
+    plat = detectar_plataforma_url(u_of, u_post, nombre_portal)
+    if plat == "tuempleord" and "tuempleord.do" in blob_urls:
+        return True, "tuempleord"
+    if plat in PORTALES_SIEMPRE_AUTOMATIZABLES:
+        return True, plat
+    return False, plat or "no_soportado"
 
 
 def detectar_plataforma_url(url_oferta: str = "", url_postular: str = "", nombre_portal: str = "") -> str:
@@ -154,6 +216,24 @@ def extraer_id_numerico_vacante(
         m_rjf = re.search(r"/jobs/([0-9a-fA-F-]{32,36})(?:[/?#]|$)", s_low)
         if m_rjf and "remotejobify.app" in s_low:
             return m_rjf.group(1)
+        m_en = re.search(r"(?:/puesto/|IdNumPuesto=)(\d+)", s, re.IGNORECASE)
+        if m_en and "empleos.net" in s_low:
+            return m_en.group(1)
+        m_el = re.search(r"/vacantes/([0-9a-fA-F-]{32,36})(?:[/?#]|$)", s)
+        if m_el and "enlacelaboralrd.com" in s_low:
+            return m_el.group(1)
+        m_tt = re.search(r"/do/empleos/[^?#]+-([A-Za-z0-9]{6,16})(?:[/?#]|$)", s)
+        if m_tt and "toptrabajos.com" in s_low:
+            return m_tt.group(1)
+        m_cur = re.search(r"/empleos/[^?#]+-([A-Za-z0-9]{5,12})(?:[/?#]|$)", s)
+        if m_cur and "curriculum.do" in s_low:
+            return m_cur.group(1)
+        m_bz = re.search(r"/p/([A-Za-z0-9]{8,20})(?:-|/|#|\?|$)", s)
+        if m_bz and "breezy.hr" in s_low:
+            return m_bz.group(1)
+        m_tm = re.search(r"/jobs/(\d+)(?:-|/|#|\?|$)", s)
+        if m_tm and "teamtailor.com" in s_low:
+            return m_tm.group(1)
         m = re.search(r"/(?:trabajo|candidatos)(?:/postular)?/(\d+)", s)
         if m:
             return m.group(1)
@@ -318,18 +398,10 @@ def _construir_criterios_vacante(
 ) -> List[Dict[str, Any]]:
     plat = detectar_plataforma_url(url_norm, "", nombre_portal)
     criterios: List[Dict[str, Any]] = [{"vacante_key": vacante_key}]
-    if plat == "empleateya" and id_oferta:
-        criterios.append({"id_oferta": id_oferta, "nombre_portal": "Empléate Ya"})
-    elif plat == "chiripas" and id_oferta:
-        criterios.append({"id_oferta": id_oferta, "nombre_portal": "Chiripas"})
-    elif plat == "computrabajo" and id_oferta:
-        criterios.append({"id_oferta": id_oferta, "nombre_portal": "Computrabajo"})
-    elif plat == "aldaba" and id_oferta:
-        criterios.append({"id_oferta": id_oferta, "nombre_portal": "Aldaba"})
-    elif plat == "tuempleord" and id_oferta:
-        criterios.append({"id_oferta": id_oferta, "nombre_portal": "Tu Empleo RD"})
+    if id_oferta and plat in PORTALES_CON_PREFIJO_ID and plat in _PORTAL_DISPLAY_MAP:
+        criterios.append({"id_oferta": id_oferta, "nombre_portal": _PORTAL_DISPLAY_MAP[plat]})
     elif id_oferta:
-        criterios.append({"id_oferta": id_oferta, "nombre_portal": {"$nin": ["Empléate Ya", "Chiripas", "Computrabajo", "Aldaba", "Tu Empleo RD"]}})
+        criterios.append({"id_oferta": id_oferta, "nombre_portal": {"$nin": [_PORTAL_DISPLAY_MAP[p] for p in PORTALES_CON_PREFIJO_ID if p in _PORTAL_DISPLAY_MAP]}})
     if url_norm:
         criterios.append({"url_oferta": url_norm})
     return criterios
@@ -537,7 +609,7 @@ def db_listar_mapa_vacantes_inexistentes() -> Tuple[List[Dict[str, Any]], Dict[s
             )
             clave_id = (
                 f"{plat}:id:{est['id_oferta']}"
-                if plat in ("empleateya", "chiripas", "computrabajo", "aldaba", "tuempleord")
+                if plat in PORTALES_CON_PREFIJO_ID
                 else f"id:{est['id_oferta']}"
             )
             mapa[clave_id] = est
@@ -674,7 +746,7 @@ def db_registrar_vacante_postulada_exito(
 
     # Limpiar posible intento previo fallido si finalmente se postuló con éxito
     coll_bloq.delete_many({"usuario_id": uid, "$or": [{"vacante_key": target_key}, {"vacante_key": key}]})
-    if plat in ("empleateya", "chiripas", "computrabajo", "aldaba", "tuempleord") and id_norm:
+    if plat in PORTALES_CON_PREFIJO_ID and id_norm:
         db_registrar_vacante_aplicada(uid, f"{plat}:{id_norm}")
     elif id_norm or key:
         db_registrar_vacante_aplicada(uid, id_norm or key)
@@ -930,7 +1002,7 @@ def db_listar_estado_vacantes_usuario(usuario_id: str) -> Dict[str, Any]:
             plat_p = detectar_plataforma_url(p.get("url_oferta") or "", p.get("url_postular") or "", est.get("nombre_portal") or "")
             clave_id = (
                 f"{plat_p}:id:{est['id_oferta']}"
-                if plat_p in ("empleateya", "chiripas", "computrabajo", "aldaba", "tuempleord")
+                if plat_p in PORTALES_CON_PREFIJO_ID
                 else f"id:{est['id_oferta']}"
             )
             mapa[clave_id] = est
@@ -939,7 +1011,7 @@ def db_listar_estado_vacantes_usuario(usuario_id: str) -> Dict[str, Any]:
     # Respaldo: asegurar que cualquier ID en vacantes_aplicadas_ids del usuario que falte en Vacantes_Postuladas también aparezca
     for legacy_raw in aplicadas_legacy:
         partes = legacy_raw.split(":", 1)
-        id_cand = partes[1] if len(partes) == 2 and partes[0] in ("empleateya", "chiripas", "computrabajo", "aldaba", "tuempleord") else legacy_raw
+        id_cand = partes[1] if len(partes) == 2 and partes[0] in PORTALES_CON_PREFIJO_ID else legacy_raw
         plat_hint = partes[0] if len(partes) == 2 else ""
         key_pref = f"{plat_hint}:id:{id_cand}" if plat_hint else f"id:{id_cand}"
         if key_pref in mapa or f"id:{id_cand}" in mapa:
@@ -978,7 +1050,7 @@ def db_listar_estado_vacantes_usuario(usuario_id: str) -> Dict[str, Any]:
             plat_b = detectar_plataforma_url(b.get("url_oferta") or "", b.get("url_postular") or "", est.get("nombre_portal") or "")
             clave_id = (
                 f"{plat_b}:id:{est['id_oferta']}"
-                if plat_b in ("empleateya", "chiripas", "computrabajo", "aldaba", "tuempleord")
+                if plat_b in PORTALES_CON_PREFIJO_ID
                 else f"id:{est['id_oferta']}"
             )
             if clave_id not in mapa:

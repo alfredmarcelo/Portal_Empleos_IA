@@ -848,10 +848,18 @@ export function clasificarEntradaBuscador(texto) {
     return "chat_ia";
   }
 
-  // 1. Petición de aplicar, postularse o automatizar vacantes
+  const normSinAtributosBusqueda = norm
+    .replace(
+      /\b(?:(?:que\s+)?(?:se\s+)?pued(?:a|an|e|en)\s+automatizar(?:se)?|disponibles?\s+para\s+automatizar|apt[ao]s?\s+para\s+automatizar|list[ao]s?\s+para\s+automatizar|permit(?:a|an|e|en)\s+(?:automatizar|la\s+automatizacion))\b/g,
+      " "
+    )
+    .replace(/\s+/g, " ")
+    .trim();
+
+  // 1. Petición de aplicar, postularse o automatizar vacantes (evitando capturar búsquedas como "automatizables")
   if (
-    /\b(?:automatiz(?:a|ar|ame|ate|e|en|o)\w*|mand(?:a|ar|ame|e)\s+(?:a\s+automatizar|(?:mi\s+|los\s+)?(?:cv|curriculum\w*))|postul(?:a|ame|ar|arme|arse|arte|ate|e|es|en)|aplic(?:a|ame|ar|arme|arse|arte|ate)|apliqu(?:e|es|en)|envi(?:a|ame|ar)\s+(?:mi\s+|los\s+)?(?:cv|curriculum\w*|postulacion\w*))\b/.test(
-      norm
+    /\b(?:automatiz(?:ar(?:me|te|se|los?|las?)?|ame|ate|alos|alas|ando|a|o|e|es|en)\b|mand(?:a|ar|ame|e)\s+(?:a\s+automatizar|(?:mi\s+|los\s+)?(?:cv|curriculum\w*))|postul(?:a|ame|ar|arme|arse|arte|ate|e|es|en)|aplic(?:a|ame|ar|arme|arse|arte|ate)|apliqu(?:e|es|en)|envi(?:a|ame|ar)\s+(?:mi\s+|los\s+)?(?:cv|curriculum\w*|postulacion\w*))\b/.test(
+      normSinAtributosBusqueda
     )
   ) {
     return "chat_ia";

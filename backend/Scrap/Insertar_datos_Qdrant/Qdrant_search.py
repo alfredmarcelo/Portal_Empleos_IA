@@ -451,25 +451,76 @@ def buscar(datos):
         return QueryResponse(points=[])
 
     try:
-        # 1. Enriquecer filtros desde el texto si faltaban y obtener texto limpio
-        payloads, texto_limpio = extraer_filtros_desde_texto(texto, payloads_raw)
+        from arbol_atributos_busqueda import (
+            extraer_arbol_atributos_busqueda,
+            evaluar_atributos_vacante,
+            cumple_atributos_busqueda,
+        )
+
+        # 0. Detectar ramas de atributos operativos / geográficos (automatizables, con mapa, metro)
+        atributos_arbol = extraer_arbol_atributos_busqueda(texto)
+        texto_sin_atributos = (
+            atributos_arbol.get("texto_residual")
+            if atributos_arbol.get("activos")
+            else texto
+        )
+
+        # 1. Enriquecer filtros desde el texto residual y obtener texto limpio
+        payloads, texto_limpio = extraer_filtros_desde_texto(texto_sin_atributos, payloads_raw)
         condiciones = FieldCondition_Dinamico(payloads)
         query_filter = Filter(must=condiciones) if condiciones else None
 
         if condiciones:
             print(f"⚙️ Filtros activos: {condiciones}")
-
-        # 2. Verificar si es una consulta puramente basada en filtros (sin profesión o cargo específico)
-        es_generica = es_consulta_generica(texto_limpio)
-
-        if es_generica and query_filter:
-            print(f"🔍 Búsqueda basada en filtros ({texto}): recuperando vacantes que cumplen las condiciones...")
-            puntos_scroll, _ = cliente.scroll(
-                collection_name="vacantes_prueba",
-                scroll_filter=query_filter,
-                with_payload=True,
-                limit=50
+        if atributos_arbol.get("activos"):
+            print(
+                f"🌳 Árbol de atributos detectado: {atributos_arbol.get('ramas_activadas')} "
+                f"| texto residual='{texto_limpio}'"
             )
+
+        # 2. Verificar si es una consulta puramente basada en filtros o ramas del árbol de atributos
+        es_generica = es_consulta_generica(texto_limpio) or (
+            atributos_arbol.get("activos") and not texto_limpio.strip()
+        )
+
+        if es_generica and (query_filter or atributos_arbol.get("activos")):
+            print(f"🔍 Búsqueda basada en filtros/atributos ({texto}): recuperando vacantes que cumplen las condiciones...")
+            if atributos_arbol.get("activos"):
+                puntos_scroll = []
+                next_offset = None
+                while True:
+                    lote_scroll, next_offset = cliente.scroll(
+                        collection_name="vacantes_prueba",
+                        scroll_filter=query_filter,
+                        with_payload=True,
+                        limit=1000,
+                        offset=next_offset,
+                    )
+                    if not lote_scroll:
+                        break
+                    for pt_s in lote_scroll:
+                        pl_s = dict(getattr(pt_s, "payload", {}) or {})
+                        ev_s = evaluar_atributos_vacante(
+                            pl_s,
+                            point_id=getattr(pt_s, "id", None),
+                            estacion_objetivo=atributos_arbol.get("estacion_metro"),
+                        )
+                        if cumple_atributos_busqueda(ev_s, atributos_arbol):
+                            if ev_s.get("estacion_metro") and not pl_s.get("estacion_metro_cercana"):
+                                pl_s["estacion_metro_cercana"] = ev_s["estacion_metro"]
+                                pl_s["distancia_metro_m"] = ev_s["distancia_metro_m"]
+                            pt_s.payload = pl_s
+                            pt_s._eval_atr = ev_s
+                            puntos_scroll.append(pt_s)
+                    if not next_offset or len(puntos_scroll) >= 1500:
+                        break
+            else:
+                puntos_scroll, _ = cliente.scroll(
+                    collection_name="vacantes_prueba",
+                    scroll_filter=query_filter,
+                    with_payload=True,
+                    limit=50
+                )
 
             target_sueldo = payloads.get('_target_sueldo')
             if target_sueldo:
@@ -484,6 +535,17 @@ def buscar(datos):
                 puntos_scroll = sorted(
                     puntos_scroll,
                     key=lambda x: x.payload.get('Sueldo', 0) if x.payload else 0
+                )
+            elif atributos_arbol.get("con_metro"):
+                # Ordenar primero por menor distancia a la estación del Metro y luego por salario
+                puntos_scroll = sorted(
+                    puntos_scroll,
+                    key=lambda x: (
+                        getattr(x, "_eval_atr", {}).get("distancia_metro_m")
+                        if getattr(x, "_eval_atr", {}).get("distancia_metro_m") is not None
+                        else 999999.0,
+                        -(x.payload.get('Sueldo', 0) if x.payload else 0),
+                    ),
                 )
             else:
                 # Por defecto ordenar descendente (sueldos más altos primero)
@@ -503,11 +565,11 @@ def buscar(datos):
                 )
                 for p in puntos_scroll
             ]
-            print(f"✅ Vacantes retenidas por filtro: {len(puntos_finales)}")
+            print(f"✅ Vacantes retenidas por filtro/atributos: {len(puntos_finales)}")
             return QueryResponse(points=puntos_finales)
 
         # 3. Descomponer consultas y expandir intenciones semánticas
-        texto_a_buscar = texto_limpio if texto_limpio.strip() else texto
+        texto_a_buscar = texto_limpio if texto_limpio.strip() else (texto_sin_atributos if texto_sin_atributos.strip() else texto)
         subconsultas_base = extraer_subconsultas(texto_a_buscar)
         subconsultas_extra, keywords_extra = obtener_expansiones_semanticas(texto_a_buscar)
 
@@ -519,7 +581,7 @@ def buscar(datos):
         puntos_acumulados = {}
 
         # 4. Ejecutar búsqueda vectorial para cada subconsulta
-        umbral_entrada = 0.15 if query_filter else 0.18
+        umbral_entrada = 0.14 if (query_filter or atributos_arbol.get("activos")) else 0.18
 
         for sub_q in subconsultas:
             query_vector = generar_embedding_consulta(sub_q)
@@ -533,7 +595,20 @@ def buscar(datos):
             )
 
             for p in qdrant_res.points:
-                boost = calcular_keyword_boost(p.payload, texto_a_buscar, sub_q, keywords_extra)
+                pl_p = dict(p.payload or {})
+                if atributos_arbol.get("activos"):
+                    ev_p = evaluar_atributos_vacante(
+                        pl_p,
+                        point_id=p.id,
+                        estacion_objetivo=atributos_arbol.get("estacion_metro"),
+                    )
+                    if not cumple_atributos_busqueda(ev_p, atributos_arbol):
+                        continue
+                    if ev_p.get("estacion_metro") and not pl_p.get("estacion_metro_cercana"):
+                        pl_p["estacion_metro_cercana"] = ev_p["estacion_metro"]
+                        pl_p["distancia_metro_m"] = ev_p["distancia_metro_m"]
+
+                boost = calcular_keyword_boost(pl_p, texto_a_buscar, sub_q, keywords_extra)
                 score_final = p.score + boost
 
                 # Si ya existía este punto por otra subconsulta, conservar la puntuación más alta
@@ -542,7 +617,7 @@ def buscar(datos):
                         id=p.id,
                         version=p.version,
                         score=round(score_final, 4),
-                        payload=p.payload,
+                        payload=pl_p,
                         vector=p.vector
                     )
                     puntos_acumulados[p.id] = {

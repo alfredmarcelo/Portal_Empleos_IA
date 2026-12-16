@@ -28,13 +28,15 @@ if scrap_dir not in sys.path:
 
 try:
     from normalizador_ia import (
+        NormalizadorIAVacantes,
         normalizar_sueldo_resumido,
         normalizar_empresa_resumida,
         normalizar_ubicacion_resumida,
         normalizar_horario_resumido,
-        normalizar_telefono_resumido
+        normalizar_telefono_resumido,
     )
 except ImportError:
+    NormalizadorIAVacantes = None  # type: ignore
     def normalizar_sueldo_resumido(t, num=0): return str(t or f"RD$ {num:,}" if num else "A convenir")
     def normalizar_empresa_resumida(e, puesto=""): return str(e or "Confidencial")
     def normalizar_ubicacion_resumida(u, ciudad_raw=""): return str(u or "Santo Domingo")
@@ -58,6 +60,15 @@ DEFAULT_JSON_CANDIDATES = [
     os.path.join(BASE_DIR, "Scrap/vacantes_weremoto.json"),
     os.path.join(BASE_DIR, "Scrap/vacantes_remotos_web.json"),
     os.path.join(BASE_DIR, "Scrap/vacantes_remotos_api.json"),
+    os.path.join(BASE_DIR, "Scrap/vacantes_empleosnet.json"),
+    os.path.join(BASE_DIR, "Scrap/vacantes_enlaceaboral.json"),
+    os.path.join(BASE_DIR, "Scrap/vacantes_toptrabajos.json"),
+    os.path.join(BASE_DIR, "Scrap/vacantes_curriculumdo.json"),
+    os.path.join(BASE_DIR, "Scrap/vacantes_aworkado.json"),
+    os.path.join(BASE_DIR, "Scrap/vacantes_kickstartremote.json"),
+    os.path.join(BASE_DIR, "Scrap/vacantes_wellfound.json"),
+    os.path.join(BASE_DIR, "Scrap/vacantes_ashby.json"),
+    os.path.join(BASE_DIR, "Scrap/vacantes_losclasificadosrd.json"),
     os.path.join(BASE_DIR, "Scrap/vacantes_santo_domingo_este.json"),
     os.path.join(BASE_DIR, "Aplicacion_automatica/vacantes_santo_domingo_este.json"),
     os.path.join(BASE_DIR, "prueba_vacantes.json"),
@@ -99,11 +110,24 @@ def convertir_texto_a_lenguaje_natural(v: Dict[str, Any]) -> str:
     modalidad = v.get("modalidad") or v.get("Modalidad") or "Presencial"
     sueldo_txt = v.get("salario_mostrado") or v.get("Sueldo") or "A convenir"
 
-    detalles = v.get("detalles", {})
-    desc = detalles.get("descripcion_completa") or v.get("descripcion") or v.get("Descripcion") or v.get("resumen_corto") or ""
-    requisitos = detalles.get("requisitos_educativos") or ""
+    detalles = v.get("detalles", {}) if isinstance(v.get("detalles"), dict) else {}
+    resumen_ia = v.get("resumen_ia") or v.get("Resumen_IA") or ""
+    area_ia = v.get("area") or v.get("Area") or ""
+    habs_ia = v.get("habilidades_clave") or v.get("Habilidades_Clave") or []
+    resp_list = v.get("responsabilidades") or v.get("Responsabilidades") or []
+    resp_txt = ", ".join(resp_list) if isinstance(resp_list, list) else str(resp_list)
+    desc = resumen_ia or detalles.get("descripcion_completa") or v.get("descripcion") or v.get("Descripcion") or v.get("resumen_corto") or ""
+    if resp_txt and resp_txt not in desc:
+        desc = f"{desc} Funciones: {resp_txt}"
+    if area_ia and area_ia not in desc:
+        desc = f"Área: {area_ia}. {desc}"
+    req_raw = v.get("requisitos") or v.get("Requisitos") or detalles.get("requisitos_educativos") or ""
+    requisitos = ", ".join(req_raw) if isinstance(req_raw, list) else str(req_raw)
     
-    etiquetas = v.get("etiquetas") or v.get("Beneficios") or v.get("Palabras_clave") or []
+    etiquetas_base = v.get("etiquetas") or v.get("Beneficios") or v.get("Palabras_clave") or []
+    if isinstance(etiquetas_base, str):
+        etiquetas_base = [x.strip() for x in etiquetas_base.split(",") if x.strip()]
+    etiquetas = list(dict.fromkeys([*(habs_ia if isinstance(habs_ia, list) else []), *(etiquetas_base if isinstance(etiquetas_base, list) else [])]))
     etiquetas_str = ", ".join(etiquetas) if isinstance(etiquetas, list) else str(etiquetas)
 
     # Enriquecimiento semántico del sector para maximizar similitud vectorial con nomic
@@ -208,7 +232,9 @@ def insertar_vacantes_en_qdrant(
     ollama_host: str = "http://localhost:11434",
     embed_model: str = DEFAULT_EMBED_MODEL,
     recreate: bool = False,
-    excluir_inexistentes: bool = True
+    excluir_inexistentes: bool = True,
+    embellecer_ia: bool = True,
+    workers_ia: int = 2,
 ) -> int:
     """Función principal para generar embeddings e insertar vacantes en Qdrant desde uno o varios JSONs."""
 
@@ -260,6 +286,14 @@ def insertar_vacantes_en_qdrant(
     if not vacantes:
         log_warning("No se encontraron vacantes para insertar.")
         return 0
+
+    # 1.5 Embellecer, resumir y estructurar descripciones/requisitos con IA local antes de vectorizar
+    if embellecer_ia and NormalizadorIAVacantes is not None:
+        try:
+            norm_ia = NormalizadorIAVacantes(host=ollama_host)
+            norm_ia.embellecer_lote(vacantes, workers=workers_ia)
+        except Exception as e:
+            log_warning(f"No se pudo completar el embellecimiento IA previo a Qdrant ({e}); continuando con texto original.")
 
     # 2. Conectar a Qdrant y Ollama
     log_info(f"Conectando a Qdrant ({qdrant_host}:{qdrant_port})...")
@@ -427,15 +461,50 @@ def insertar_vacantes_en_qdrant(
         url_postular = v.get("url_postular") or ""
         fecha_pub = v.get("Fecha_Publicacion") or v.get("fecha_publicacion") or ""
         fecha_exp = v.get("detalles", {}).get("fecha_expiracion") or v.get("Fecha_Expiracion") or v.get("fecha_expiracion") or ""
-        desc_completa = v.get("detalles", {}).get("descripcion_completa") or v.get("Descripcion") or v.get("descripcion") or v.get("resumen_corto") or ""
-        
-        etiquetas = v.get("Beneficios") or v.get("beneficios") or v.get("etiquetas") or []
-        if isinstance(etiquetas, str):
-            etiquetas = [e.strip() for e in etiquetas.split(",") if e.strip()]
+        desc_completa = (
+            (v.get("detalles") or {}).get("descripcion_completa")
+            or v.get("Descripcion")
+            or v.get("descripcion")
+            or v.get("resumen_corto")
+            or ""
+        )
+        resumen_ia = v.get("resumen_ia") or v.get("Resumen_IA") or ""
+        area_v = v.get("area") or v.get("Area") or None
+        perfil_v = v.get("perfil_candidato") or v.get("Perfil_Candidato") or None
+        responsabilidades = v.get("responsabilidades") or v.get("Responsabilidades") or []
+        if isinstance(responsabilidades, str):
+            responsabilidades = [r.strip() for r in responsabilidades.splitlines() if r.strip()]
+        req_oblig_v = v.get("requisitos_obligatorios") or v.get("Requisitos_Obligatorios") or []
+        req_des_v = v.get("requisitos_deseables") or v.get("Requisitos_Deseables") or []
+        requisitos_v = (
+            v.get("requisitos")
+            or v.get("Requisitos")
+            or (v.get("detalles") or {}).get("requisitos_educativos")
+            or []
+        )
+        if isinstance(requisitos_v, str):
+            requisitos_v = [r.strip() for r in re.split(r"\r?\n|•", requisitos_v) if r.strip()]
+        habs_clave_v = v.get("habilidades_clave") or v.get("Habilidades_Clave") or []
+        condiciones_v = v.get("condiciones_destacadas") or v.get("Condiciones_Destacadas") or []
+        alertas_v = v.get("alertas") or v.get("Alertas") or []
 
+        es_embellecido = bool(v.get("embellecido_ia"))
+        beneficios_v = (
+            (v.get("Beneficios") if v.get("Beneficios") is not None else v.get("beneficios"))
+            if es_embellecido
+            else (v.get("Beneficios") or v.get("beneficios") or v.get("etiquetas"))
+        ) or []
+        if isinstance(beneficios_v, str):
+            beneficios_v = [e.strip() for e in beneficios_v.split(",") if e.strip()]
+
+        kw_extras = (
+            ([area_v] if area_v else [])
+            + (habs_clave_v if isinstance(habs_clave_v, list) else [])
+            + (beneficios_v if isinstance(beneficios_v, list) else [])
+        )
         # Generar lista de palabras clave únicas
         palabras_clave = list(dict.fromkeys(
-            [w for w in [puesto.lower(), empresa.lower()] + [e.lower() for e in etiquetas if e] if w]
+            [w for w in [puesto.lower(), empresa.lower()] + [str(e).lower() for e in kw_extras if e] if w]
         ))
 
         payload = {
@@ -462,7 +531,20 @@ def insertar_vacantes_en_qdrant(
             "Numero_Telefono": telefono,
             "Email": v.get("Email") or v.get("email") or "No especificado",
             "Descripcion": desc_completa,
-            "Beneficios": etiquetas,
+            "Resumen_IA": resumen_ia,
+            "Area": area_v,
+            "Perfil_Candidato": perfil_v,
+            "Responsabilidades": responsabilidades,
+            "Requisitos_Obligatorios": req_oblig_v,
+            "Requisitos_Deseables": req_des_v,
+            "Requisitos": requisitos_v,
+            "Habilidades_Clave": habs_clave_v,
+            "Condiciones_Destacadas": condiciones_v,
+            "Alertas": alertas_v,
+            "embellecido_ia": es_embellecido,
+            "normalizado_con_ia": bool(v.get("normalizado_con_ia") or es_embellecido),
+            "hash_texto_ia": v.get("hash_texto_ia") or "",
+            "Beneficios": beneficios_v,
             "Palabras_clave": palabras_clave,
             "URL": url,
             "url_postular": url_postular,
@@ -508,6 +590,9 @@ def main():
     parser.add_argument("--recreate", action="store_true", help="Eliminar y recrear la colección desde cero")
     parser.add_argument("--excluir-inexistentes", dest="excluir_inexistentes", action="store_true", default=True, help="Omitir vacantes registradas en Postulaciones_App.Vacantes_Inexistentes (default: True)")
     parser.add_argument("--incluir-inexistentes", dest="excluir_inexistentes", action="store_false", help="Incluir incluso vacantes marcadas como eliminadas")
+    parser.add_argument("--embellecer-ia", dest="embellecer_ia", action="store_true", default=True, help="Embellecer y resumir descripciones/requisitos con IA local antes de indexar (default: True)")
+    parser.add_argument("--no-embellecer-ia", dest="embellecer_ia", action="store_false", help="Omitir embellecimiento IA al indexar")
+    parser.add_argument("--workers-ia", type=int, default=2, help="Concurrencia de Ollama para embellecimiento (default: 2)")
     args = parser.parse_args()
 
     print(f"\n{Colors.BOLD}{Colors.CYAN}==================================================================={Colors.RESET}")
@@ -523,7 +608,9 @@ def main():
             qdrant_port=args.port,
             embed_model=args.model,
             recreate=args.recreate,
-            excluir_inexistentes=args.excluir_inexistentes
+            excluir_inexistentes=args.excluir_inexistentes,
+            embellecer_ia=args.embellecer_ia,
+            workers_ia=args.workers_ia,
         )
         duracion = time.time() - t0
         print(f"\n{Colors.BOLD}{Colors.GREEN}==================================================================={Colors.RESET}")

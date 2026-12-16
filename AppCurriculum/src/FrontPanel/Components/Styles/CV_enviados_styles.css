@@ -1,5 +1,13 @@
 @import "../../Styles/theme.css";
 
+/* ============================================================
+   CV ENVIADOS — Seguimiento de postulaciones
+   Reconstruido según .agents/skills/portal-design-system/SKILL.md
+   Tokens: theme.css · Patrones: Map-Item, btn (§8.1/§8.2/§8.3),
+   inputs (§8.4), badges (§8.8), form-section (§8.9), estado (§8.13),
+   vacante-detalle (§9.4), vacíos (§8.18), temas (§11), móvil (§12).
+   ============================================================ */
+
 #CVs_Container {
     width: 100%;
     height: 100%;
@@ -9,10 +17,12 @@
     padding: 12px 16px 16px 16px;
     box-sizing: border-box;
     overflow: hidden;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-family: var(--font-body);
+    color: var(--text-primary);
 }
 
-/* ── Barra superior de resumen, pestañas y filtros ── */
+/* ── Barra superior: título, pestañas de filtro y controles ── */
+
 .CV-Top-Bar {
     display: flex;
     align-items: center;
@@ -35,22 +45,24 @@
 
 .CV-Screen-Title {
     margin: 0;
-    font-size: 16px;
+    font-size: 18px;
     font-weight: 700;
     color: var(--text-primary);
 }
 
+/* Badge de conteo total — píldora éxito (§8.8 / §2.2) */
 .CV-Total-Badge {
     font-size: 11px;
     font-weight: 700;
-    padding: 3px 10px;
-    border-radius: 100px;
+    padding: 2px 8px;
+    border-radius: 12px;
     background-color: rgba(16, 185, 129, 0.14);
     color: #10b981;
     border: 1px solid rgba(16, 185, 129, 0.35);
     white-space: nowrap;
 }
 
+/* Pestañas de filtro — píldoras compactas (§8.3) con activo semántico */
 .CV-Filter-Tabs {
     display: flex;
     align-items: center;
@@ -59,22 +71,29 @@
 }
 
 .CV-Tab-Pill {
-    height: 30px;
-    padding: 0 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 32px;
+    padding: 0 14px;
     border-radius: 100px;
     border: 1px solid var(--border-color);
     background-color: var(--bg-tertiary);
     color: var(--text-secondary);
+    font-family: inherit;
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;
-    transition: all 0.2s ease;
     white-space: nowrap;
+    transition: all 0.2s ease;
+    box-sizing: border-box;
 }
 
 .CV-Tab-Pill:hover {
     background-color: var(--bg-hover);
     color: var(--text-primary);
+    border-color: var(--accent-color);
 }
 
 .CV-Tab-Pill.is-active {
@@ -90,6 +109,8 @@
 .CV-Tab-Pill.is-rechazada.is-active {
     background-color: #ef4444;
 }
+
+/* ── Controles de búsqueda ── */
 
 .CV-Search-Controls {
     display: flex;
@@ -109,8 +130,10 @@
     left: 11px;
     color: var(--text-secondary);
     pointer-events: none;
+    z-index: 2;
 }
 
+/* Input de búsqueda — píldora 20px (§8.4) */
 .CV-Search-Input {
     height: 32px;
     width: 210px;
@@ -119,6 +142,7 @@
     border: 1px solid var(--border-color);
     background-color: var(--bg-tertiary);
     color: var(--text-primary);
+    font-family: inherit;
     font-size: 12.5px;
     outline: none;
     box-sizing: border-box;
@@ -129,6 +153,10 @@
     border-color: var(--accent-color);
 }
 
+.CV-Search-Input::placeholder {
+    color: var(--text-secondary);
+}
+
 .CV-Portal-Select {
     height: 32px;
     padding: 0 10px;
@@ -136,36 +164,58 @@
     border: 1px solid var(--border-color);
     background-color: var(--bg-tertiary);
     color: var(--text-primary);
+    font-family: inherit;
     font-size: 12px;
     font-weight: 500;
     cursor: pointer;
     outline: none;
+    transition: border-color 0.2s ease;
 }
 
+.CV-Portal-Select:focus {
+    border-color: var(--accent-color);
+}
+
+/* Botón refrescar — btn-tool 32px (§8.2) */
 .CV-Refresh-Btn {
     width: 32px;
     height: 32px;
-    border-radius: 100%;
+    padding: 0;
+    border-radius: 8px;
     border: 1px solid var(--border-color);
-    background-color: var(--bg-tertiary);
+    background-color: var(--bg-secondary);
     color: var(--text-primary);
     display: inline-flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
     transition: all 0.2s ease;
-    padding: 0;
+    box-sizing: border-box;
+    flex-shrink: 0;
 }
 
-.CV-Refresh-Btn:hover {
+.CV-Refresh-Btn:hover:not(:disabled) {
     background-color: var(--bg-hover);
+    border-color: var(--accent-color);
+    color: var(--accent-color);
+}
+
+.CV-Refresh-Btn:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
 }
 
 .cv-spin {
-    animation: girar-ruedita 0.85s linear infinite;
+    animation: cv-enviados-girar 0.85s linear infinite;
+}
+
+@keyframes cv-enviados-girar {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
 }
 
 /* ── División principal: columnas izquierda + visor derecha ── */
+
 .CV-Main-Split {
     flex: 1;
     min-height: 0;
@@ -190,6 +240,7 @@
     width: 42%;
 }
 
+/* Columna de tarjetas — panel estándar (bg-secondary, radius 12px) */
 .CV_enviados_container {
     flex: 1;
     min-width: 0;
@@ -207,6 +258,7 @@
     box-sizing: border-box;
 }
 
+/* Encabezado de columna — form-section-title (§8.9) + barra semántica */
 .CV-Col-Header {
     display: flex;
     align-items: center;
@@ -217,9 +269,10 @@
     font-size: 12px;
     font-weight: 700;
     text-transform: uppercase;
-    letter-spacing: 0.5px;
+    letter-spacing: 0.6px;
     color: var(--text-primary);
     flex-shrink: 0;
+    box-sizing: border-box;
 }
 
 .CV-Col-Header.is-aprobada {
@@ -244,6 +297,7 @@
     border: 1px solid var(--border-color);
 }
 
+/* Lista de tarjetas Map-Item (map.css) */
 .Map_Aceptadas,
 #Map_Aceptadas {
     flex: 1;
@@ -262,23 +316,59 @@
     box-sizing: border-box;
 }
 
-.CV_enviados_container .Map-Item {
-    min-height: 104px;
-    padding: 12px;
-    background-color: var(--bg-primary);
+/* Map-Item conserva el patrón translúcido estándar (§8.5).
+   Overrides por tema según §11 para que se lea bien en light y dark. */
+:root .CV_enviados_container .Map-Item {
+    background-color: rgba(0, 0, 0, 0.04);
+    border-color: rgba(0, 0, 0, 0.1);
 }
 
-.CV_enviados_container .Map-Item.applied {
-    background-color: rgba(16, 185, 129, 0.08);
+:root .CV_enviados_container .Map-Item:hover {
+    background-color: rgba(0, 0, 0, 0.08);
+    border-color: rgba(0, 0, 0, 0.2);
+}
+
+:root .CV_enviados_container .Map-Item.selected {
+    background-color: rgba(0, 0, 0, 0.1);
+    border-color: var(--accent-color);
+}
+
+:root .CV_enviados_container .Map-Item.applied {
+    background-color: rgba(16, 185, 129, 0.07);
     border-color: rgba(16, 185, 129, 0.34);
 }
 
-.CV_enviados_container .Map-Item.applied.selected {
-    background-color: var(--bg-tertiary);
-    border-color: var(--accent-color);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+:root .CV_enviados_container .Map-Item.applied.selected {
+    background-color: rgba(16, 185, 129, 0.12);
+    border-color: rgba(16, 185, 129, 0.55);
 }
 
+[data-theme="dark"] .CV_enviados_container .Map-Item {
+    background-color: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.15);
+}
+
+[data-theme="dark"] .CV_enviados_container .Map-Item:hover {
+    background-color: rgba(255, 255, 255, 0.15);
+    border-color: rgba(255, 255, 255, 0.3);
+}
+
+[data-theme="dark"] .CV_enviados_container .Map-Item.selected {
+    background-color: var(--bg-primary);
+    border-color: rgba(255, 255, 255, 0.5);
+}
+
+[data-theme="dark"] .CV_enviados_container .Map-Item.applied {
+    background-color: rgba(16, 185, 129, 0.09);
+    border-color: rgba(16, 185, 129, 0.34);
+}
+
+[data-theme="dark"] .CV_enviados_container .Map-Item.applied.selected {
+    background-color: rgba(16, 185, 129, 0.16);
+    border-color: rgba(16, 185, 129, 0.55);
+}
+
+/* Columna vacía — estado vacío con borde discontinuo (§8.18) */
 .CV_Empty_Column {
     flex: 1;
     display: flex;
@@ -291,9 +381,11 @@
     color: var(--text-secondary);
     font-size: 12.5px;
     line-height: 1.45;
+    box-sizing: border-box;
 }
 
-/* ── Panel derecho: Visor de detalle ── */
+/* ── Panel derecho: visor de detalle ── */
+
 #CV_ScreenViewer {
     flex: 1;
     min-width: 0;
@@ -309,6 +401,7 @@
     padding: 18px 20px;
 }
 
+/* Visor vacío — patrón No-Results (§8.18) */
 .CV-Viewer-Empty {
     height: 100%;
     display: flex;
@@ -319,11 +412,18 @@
     gap: 10px;
     color: var(--text-secondary);
     padding: 20px;
+    box-sizing: border-box;
+}
+
+.CV-Viewer-Empty-Icon {
+    opacity: 0.5;
+    color: var(--text-secondary);
 }
 
 .CV-Viewer-Empty h3 {
     margin: 0;
-    font-size: 17px;
+    font-size: 20px;
+    font-weight: 600;
     color: var(--text-primary);
 }
 
@@ -337,7 +437,7 @@
 .CV-Viewer-Card {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 14px;
     color: var(--text-primary);
     text-align: left;
 }
@@ -361,19 +461,21 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 6px;
 }
 
+/* Badges de portal y estado — tags (§8.8) con tintes semánticos (§8.13) */
 .CV-Portal-Badge {
     font-size: 11px;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.4px;
-    padding: 3px 9px;
+    padding: 2px 7px;
     border-radius: 12px;
     background-color: var(--bg-tertiary);
     color: var(--text-primary);
     border: 1px solid var(--border-color);
+    white-space: nowrap;
 }
 
 .CV-Status-Badge {
@@ -381,61 +483,74 @@
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.4px;
-    padding: 3px 9px;
+    padding: 2px 7px;
     border-radius: 12px;
+    white-space: nowrap;
 }
 
 .CV-Status-Badge.is-aprobada {
-    background-color: rgba(16, 185, 129, 0.16);
+    background-color: rgba(16, 185, 129, 0.14);
     color: #10b981;
-    border: 1px solid rgba(16, 185, 129, 0.4);
+    border: 1px solid rgba(16, 185, 129, 0.35);
 }
 
 .CV-Status-Badge.is-rechazada {
-    background-color: rgba(239, 68, 68, 0.14);
+    background-color: rgba(239, 68, 68, 0.12);
     color: #ef4444;
-    border: 1px solid rgba(239, 68, 68, 0.4);
+    border: 1px solid rgba(239, 68, 68, 0.36);
 }
 
 .CV-Status-Badge.is-sin-respuesta {
-    background-color: rgba(77, 171, 247, 0.15);
+    background-color: rgba(77, 171, 247, 0.14);
     color: var(--accent-color);
     border: 1px solid rgba(77, 171, 247, 0.4);
 }
 
+/* Título del detalle — rol "título de vacante" (§3.2 / §9.4) */
 .CV-Viewer-Title {
     margin: 4px 0 0 0;
-    font-size: 22px;
+    font-size: 30px;
     font-weight: 700;
-    line-height: 1.25;
+    line-height: 1.2;
     color: var(--text-primary);
+    word-break: break-word;
+    text-align: left;
+}
+
+.CV-Viewer-Title::first-letter {
+    text-transform: uppercase;
 }
 
 .CV-Viewer-Company {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 13.5px;
+    font-size: 13px;
     font-weight: 500;
     color: var(--text-secondary);
 }
 
+/* Grid de metadatos — réplica de Vacantes-Detail-Grid (§9.4) */
 .CV-Viewer-MetaGrid {
+    width: 100%;
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
+    gap: 8px;
+    box-sizing: border-box;
 }
 
 .CV-Meta-Box {
-    background-color: var(--bg-tertiary);
-    border: 1px solid var(--border-color);
-    border-radius: 10px;
-    padding: 10px 12px;
     display: flex;
     flex-direction: column;
+    justify-content: center;
     align-items: flex-start;
-    gap: 4px;
+    gap: 3px;
     min-width: 0;
+    min-height: 48px;
+    padding: 8px 11px;
+    border-radius: 10px;
+    background-color: var(--bg-tertiary);
+    border: 1px solid var(--border-light);
     box-sizing: border-box;
     text-align: left;
 }
@@ -445,7 +560,7 @@
     align-items: center;
     gap: 5px;
     font-size: 11px;
-    font-weight: 600;
+    font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.4px;
     color: var(--text-secondary);
@@ -453,14 +568,16 @@
 
 .CV-Meta-Value {
     width: 100%;
-    font-size: 13px;
-    font-weight: 500;
+    font-size: 14.5px;
+    font-weight: 600;
     color: var(--text-primary);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     text-align: left;
 }
+
+/* ── Panel de seguimiento ── */
 
 .CV-Seguimiento-Panel {
     background-color: var(--bg-tertiary);
@@ -470,6 +587,7 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+    box-sizing: border-box;
 }
 
 .CV-Seguimiento-Top {
@@ -480,6 +598,7 @@
     flex-wrap: wrap;
 }
 
+/* Título de sección — form-section-title (§8.9) */
 .CV-Section-Title {
     font-size: 12px;
     font-weight: 700;
@@ -488,10 +607,26 @@
     color: var(--accent-color);
 }
 
+/* Feedback — caja de estado (§8.13) */
 .CV-Seguimiento-Feedback {
-    font-size: 12px;
-    color: #10b981;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 10px;
+    border-radius: 10px;
+    font-size: 11.5px;
     font-weight: 600;
+    line-height: 1.35;
+    background-color: rgba(16, 185, 129, 0.12);
+    border: 1px solid rgba(16, 185, 129, 0.4);
+    color: #10b981;
+    box-sizing: border-box;
+}
+
+.CV-Seguimiento-Feedback.is-error {
+    background-color: rgba(239, 68, 68, 0.12);
+    border-color: rgba(239, 68, 68, 0.4);
+    color: #ef4444;
 }
 
 .CV-Seguimiento-Btns {
@@ -500,24 +635,35 @@
     gap: 8px;
 }
 
+/* Botones de estado — píldora 32px (§8.1) con activo semántico */
 .CV-Seg-Btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
     height: 32px;
     padding: 0 13px;
     border-radius: 100px;
     border: 1px solid var(--border-color);
     background-color: var(--bg-secondary);
     color: var(--text-primary);
+    font-family: inherit;
     font-size: 12.5px;
     font-weight: 600;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
     cursor: pointer;
+    white-space: nowrap;
     transition: all 0.2s ease;
+    box-sizing: border-box;
 }
 
 .CV-Seg-Btn:hover:not(:disabled) {
     background-color: var(--bg-hover);
+    border-color: var(--accent-color);
+}
+
+.CV-Seg-Btn:disabled {
+    opacity: 0.65;
+    cursor: not-allowed;
 }
 
 .CV-Seg-Btn.is-aprobada.is-active {
@@ -538,6 +684,7 @@
     border-color: transparent;
 }
 
+/* Fila de nota — input de formulario (§8.4) + botón píldora */
 .CV-Nota-Row {
     display: flex;
     gap: 8px;
@@ -553,36 +700,59 @@
     border: 1px solid var(--border-color);
     background-color: var(--bg-secondary);
     color: var(--text-primary);
+    font-family: inherit;
     font-size: 12.5px;
     outline: none;
+    box-sizing: border-box;
+    transition: border-color 0.2s ease;
 }
 
 .CV-Nota-Input:focus {
     border-color: var(--accent-color);
 }
 
+.CV-Nota-Input::placeholder {
+    color: var(--text-secondary);
+}
+
 .CV-Nota-SaveBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
     height: 34px;
     padding: 0 14px;
     border-radius: 100px;
     border: 1px solid var(--border-color);
     background-color: var(--bg-secondary);
     color: var(--text-primary);
+    font-family: inherit;
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
     transition: all 0.2s ease;
+    box-sizing: border-box;
+    flex-shrink: 0;
 }
 
 .CV-Nota-SaveBtn:hover:not(:disabled) {
     background-color: var(--bg-hover);
+    border-color: var(--accent-color);
+    color: var(--accent-color);
 }
+
+.CV-Nota-SaveBtn:disabled {
+    opacity: 0.65;
+    cursor: not-allowed;
+}
+
+/* ── Cuerpo del visor: descripción y requisitos ── */
 
 .CV-Viewer-Body {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 12px;
 }
 
 .CV-Viewer-Section {
@@ -593,12 +763,15 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+    box-sizing: border-box;
 }
 
+/* Descripción — Vacantes-Text (§9.4) */
 .CV-Desc-Text {
-    font-size: 13px;
-    line-height: 1.5;
+    font-size: 15px;
+    line-height: 1.6;
     color: var(--text-primary);
+    text-align: left;
 }
 
 .CV-Desc-Text p {
@@ -609,16 +782,35 @@
     margin-bottom: 0;
 }
 
+/* Requisitos — Vacantes-Requirements-List (§9.4): viñeta • en accent */
 .CV-Req-List {
     margin: 0;
-    padding-left: 18px;
+    padding: 0;
+    list-style: none;
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 8px;
+}
+
+.CV-Req-List li {
     font-size: 13px;
     line-height: 1.45;
-    color: var(--text-primary);
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    text-align: left;
 }
+
+.CV-Req-List li::before {
+    content: "•";
+    color: var(--accent-color, #3b82f6);
+    font-weight: bold;
+    font-size: 16px;
+    line-height: 1.1;
+    flex-shrink: 0;
+}
+
+/* ── Footer de acciones — btn-primary / btn-secondary (§8.1) ── */
 
 .CV-Viewer-Footer {
     display: flex;
@@ -628,16 +820,19 @@
 }
 
 .CV-Action-Btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
     height: 36px;
     padding: 0 16px;
     border-radius: 100px;
     font-size: 13px;
     font-weight: 600;
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
     text-decoration: none;
+    cursor: pointer;
     transition: all 0.2s ease;
+    box-sizing: border-box;
 }
 
 .CV-Action-Btn.is-primary {
@@ -651,19 +846,18 @@
 }
 
 .CV-Action-Btn.is-secondary {
-    background-color: var(--bg-tertiary);
+    background-color: var(--bg-secondary);
     color: var(--text-primary);
     border: 1px solid var(--border-color);
 }
 
 .CV-Action-Btn.is-secondary:hover {
-    background-color: var(--bg-hover);
+    background-color: var(--bg-primary);
 }
 
-@media (max-width: 1180px) {
-    #CV_Maps_Container {
-        width: 55%;
-    }
+/* ── Responsividad (§12) ── */
+
+@media (max-width: 1050px) {
     .CV-Viewer-MetaGrid {
         grid-template-columns: 1fr;
     }
@@ -676,8 +870,8 @@
         padding: 10px;
     }
 
-    .CV-Search-Input {
-        width: 100%;
+    .CV-Top-Bar {
+        padding: 10px 12px;
     }
 
     .CV-Search-Box {
@@ -685,19 +879,27 @@
         min-width: 160px;
     }
 
+    .CV-Search-Input {
+        width: 100%;
+    }
+
     .CV-Main-Split {
         flex-direction: column;
         height: auto;
+        gap: 12px;
     }
 
     #CV_Maps_Container,
-    #CV_Maps_Container.is-single-col,
-    #CV_ScreenViewer {
+    #CV_Maps_Container.is-single-col {
         width: 100%;
         height: auto;
         flex-direction: column;
-        margin-left: 0;
-        margin-top: 0;
+    }
+
+    #CV_ScreenViewer {
+        width: 100%;
+        height: auto;
+        overflow: visible;
     }
 
     .CV_enviados_container {

@@ -20,6 +20,7 @@ import Pruebas_aplicar_vacantes as pav  # noqa: E402
 from usuarios_db import db_obtener_usuario_por_id  # noqa: E402
 from postulaciones_db import (  # noqa: E402
     detectar_plataforma_url,
+    es_oferta_automatizable,
     resolver_nombre_portal_vacante,
     resolver_vacante_key,
     db_consultar_estado_vacante_usuario,
@@ -100,7 +101,7 @@ def _obtener_semaforo_portal(usuario_id: str, plataforma: str) -> asyncio.Semaph
     uid = (usuario_id or "default_user").strip()
     clave = f"{uid}:{plat}"
     if clave not in _SEMAFOROS_PORTAL:
-        capacidad = 3 if plat == "tuempleord" else 1
+        capacidad = 3 if plat in ("tuempleord", "curriculumdo", "toptrabajos", "breezy", "teamtailor") else 1
         _SEMAFOROS_PORTAL[clave] = asyncio.Semaphore(capacidad)
     return _SEMAFOROS_PORTAL[clave]
 
@@ -406,15 +407,19 @@ async def _ejecutar_job_aplicacion(job_id: str, cmd: list):
 
 
 def _match_directo_tuempleord(req: AplicarAutomaticoRequest) -> Optional[Dict[str, Any]]:
-    url_cand = str(req.url_oferta or req.url_postular or "").strip()
-    if detectar_plataforma_url(req.url_oferta or "", req.url_postular or "") == "tuempleord" and "tuempleord.do/empleo/" in url_cand.lower():
+    url_of = str(req.url_oferta or "").strip()
+    url_post = str(req.url_postular or "").strip()
+    url_cand = url_of or url_post
+    ok_auto, canal = es_oferta_automatizable(url_of, url_post, "")
+    if ok_auto and url_cand.startswith(("http://", "https://")):
+        nom = resolver_nombre_portal_vacante(url_of, url_post, "")
         return {
             "id_oferta": req.id_oferta or "",
             "puesto": req.puesto or "",
             "empresa": req.empresa or "",
-            "url_oferta": req.url_oferta or url_cand,
-            "url_postular": req.url_postular or req.url_oferta or url_cand,
-            "portal": "Tu Empleo RD",
+            "url_oferta": url_of or url_cand,
+            "url_postular": url_post or url_of or url_cand,
+            "portal": nom,
         }
     return None
 
@@ -444,6 +449,11 @@ def resolver_vacante_json_endpoint(req: AplicarAutomaticoRequest):
         nombre_portal=nombre_portal,
     )
 
+    msg_no_soportado = (
+        "Esta vacante usa CAPTCHA/anti-bot, muro de registro externo o suscripción paga no automatizable. "
+        "Portales automatizables: TrabajosDiarios, Empléate Ya, Chiripas, Computrabajo, Aldaba, "
+        "Tu Empleo RD, Empleos.Net RD, Enlace Laboral RD, TopTrabajos RD, Curriculum.do y ATS directos (BreezyHR/Teamtailor)."
+    )
     if not match:
         return {
             "encontrada_en_json": False,
@@ -451,28 +461,29 @@ def resolver_vacante_json_endpoint(req: AplicarAutomaticoRequest):
             "bloqueada": bool((estado_usuario or {}).get("bloqueada")),
             "no_existe": bool((estado_usuario or {}).get("no_existe")),
             "estado_postulacion_usuario": estado_usuario,
-            "motivo": (estado_usuario or {}).get("mensaje")
-            or "Por el momento la postulación automática solo está disponible para vacantes de TrabajosDiarios, Empléate Ya, Chiripas, Computrabajo, Aldaba o Tu Empleo RD.",
+            "motivo": (estado_usuario or {}).get("mensaje") or msg_no_soportado,
             "url_oferta": req.url_oferta or "",
             "url_postular": req.url_postular or "",
         }
 
     bloqueada = bool((estado_usuario or {}).get("bloqueada"))
     url_match = (match or {}).get("url_oferta") or req.url_oferta or ""
-    url_post_match = (match or {}).get("url_postular") or req.url_postular or ""
+    url_post_match = (match or {}).get("url_postular") or ((match or {}).get("detalles") or {}).get("url_postular_portal") or req.url_postular or ""
+    email_match = str((match or {}).get("email") or "").strip()
+    es_auto, _ = es_oferta_automatizable(url_match, url_post_match, nombre_portal, email_match)
     plat_match = detectar_plataforma_url(url_match, url_post_match, nombre_portal)
-    requiere_cedula = bool(plat_match == "empleateya")
+    requiere_cedula = bool(plat_match in ("empleateya", "empleosnet"))
     falta_cedula = False
-    motivo_res = (estado_usuario or {}).get("mensaje") or ""
+    motivo_res = (estado_usuario or {}).get("mensaje") or ("" if es_auto else msg_no_soportado)
 
     if requiere_cedula and uid and uid != "default_user":
         usr_doc = db_obtener_usuario_por_id(uid)
         tiene_doc = bool((usr_doc or {}).get("tiene_numero_documento"))
-        ya_en_ey = bool(
-            ((usr_doc or {}).get("plataformas_registradas") or {}).get("empleateya")
-            or ((usr_doc or {}).get("plataformas_cuentas") or {}).get("empleateya", {}).get("registrada")
+        ya_reg_doc = bool(
+            ((usr_doc or {}).get("plataformas_registradas") or {}).get(plat_match)
+            or ((usr_doc or {}).get("plataformas_cuentas") or {}).get(plat_match, {}).get("registrada")
         )
-        if usr_doc and not tiene_doc and not ya_en_ey:
+        if usr_doc and not tiene_doc and not ya_reg_doc:
             falta_cedula = True
 
     vacante_key_res = resolver_vacante_key(
@@ -487,7 +498,7 @@ def resolver_vacante_json_endpoint(req: AplicarAutomaticoRequest):
 
     return {
         "encontrada_en_json": True,
-        "disponible_automatizacion": not bloqueada,
+        "disponible_automatizacion": bool(es_auto and not bloqueada),
         "bloqueada": bloqueada,
         "no_existe": bool((estado_usuario or {}).get("no_existe")),
         "automatizando_en_curso": bool(job_activo),
@@ -549,8 +560,16 @@ async def crear_y_lanzar_job_aplicacion(
         puesto=req.puesto,
         empresa=req.empresa,
     ) or _match_directo_tuempleord(req)
-    if not match:
-        msg_no_disp = "Por el momento la postulación automática solo está disponible para vacantes de TrabajosDiarios, Empléate Ya, Chiripas, Computrabajo, Aldaba o Tu Empleo RD."
+    url_of_m = (match or {}).get("url_oferta") or req.url_oferta or ""
+    url_post_m = (match or {}).get("url_postular") or ((match or {}).get("detalles") or {}).get("url_postular_portal") or req.url_postular or ""
+    portal_m = (match or {}).get("portal") or ""
+    email_m = str((match or {}).get("email") or "").strip()
+    es_auto_m, _ = es_oferta_automatizable(url_of_m, url_post_m, portal_m, email_m)
+    if not match or not es_auto_m:
+        msg_no_disp = (
+            "Esta vacante no es automatizable de forma automática (usa CAPTCHA/anti-bot, "
+            "formulario externo restringido o suscripción paga)."
+        )
         if usuario_id_final != "default_user":
             db_registrar_fallo_o_imposible_vacante(
                 usuario_id=usuario_id_final,
@@ -664,11 +683,11 @@ async def crear_y_lanzar_job_aplicacion(
         )
     )
     accion_txt = "enviando postulación real" if req.enviar else "preparando vista previa"
-    if plat_target == "tuempleord":
+    if plat_target in ("tuempleord", "curriculumdo"):
         etapa_inicial = (
-            f"Extrayendo correo en Tu Empleo RD y preparando envío desde {correo_vac_final}..."
+            f"Extrayendo correo de la oferta y preparando envío desde {correo_vac_final}..."
             if correo_vac_final
-            else "Extrayendo correo en Tu Empleo RD..."
+            else "Extrayendo correo de la oferta..."
         )
     else:
         etapa_inicial = (

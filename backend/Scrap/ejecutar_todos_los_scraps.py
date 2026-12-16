@@ -13,7 +13,7 @@ elegibles desde RD:
   7. RemoteJobs.lat, WeRemoto, Remotos Web, Remotos API, RemoteJobify
   8. Enlace Laboral RD, TalentosRD, Empleos.Net, Los Clasificados RD,
      TopTrabajos RD, Curriculum.do, Kickstart Remote, Aworkado,
-     Wellfound y ReLomote (ver PORTALES para la lista completa)
+     Wellfound, ReLomote y AshbyHQ (ver PORTALES para la lista completa)
 
 Garantiza por defecto que:
   - Se extraen vacantes de TODAS las áreas y categorías laborales.
@@ -202,6 +202,12 @@ PORTALES = {
         "script": os.path.join(SCRAP_DIR, "Scrap_Relomote.py"),
         "json": os.path.join(SCRAP_DIR, "vacantes_relomote.json"),
         "paginas_default": 2
+    },
+    "ashby": {
+        "nombre": "AshbyHQ API (Multi-Empresa RD / LATAM / Global)",
+        "script": os.path.join(SCRAP_DIR, "Scrap_Ashby.py"),
+        "json": os.path.join(SCRAP_DIR, "vacantes_ashby.json"),
+        "paginas_default": 65
     }
 }
 

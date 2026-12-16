@@ -325,8 +325,8 @@ def redactar_correo_postulacion_ia(
     detalle_solicitud: str = "",
     asunto_mailto: str = "",
 ) -> Dict[str, str]:
-    """Redacta asunto y carta de presentación breve con Ollama basada estrictamente en el CV real."""
-    from Pruebas_aplicar_vacantes import formatear_cv_para_ia, llamar_ollama_json
+    """Redacta asunto y carta de presentación breve con DeepSeek basada estrictamente en el CV real."""
+    from Pruebas_aplicar_vacantes import formatear_cv_para_ia, llamar_deepseek_json
 
     nombre = (cv.get("nombre_completo") or "Candidato").strip()
     instruccion_asunto = (
@@ -364,7 +364,7 @@ def redactar_correo_postulacion_ia(
     )
 
     try:
-        resp = llamar_ollama_json(sistema, usuario, timeout=45.0)
+        resp = llamar_deepseek_json(sistema, usuario, timeout=45.0)
         asunto_ia = str((resp or {}).get("asunto") or "").strip()
         cuerpo_ia = str((resp or {}).get("cuerpo") or "").strip()
         if asunto_fijo:

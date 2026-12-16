@@ -15,7 +15,7 @@
     flex-direction: row;
     align-items: stretch;
     justify-content: center;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-family: var(--font-body);
 }
 
 .Left-Container {
@@ -387,7 +387,7 @@
     display: flex;
     flex-direction: row;
     align-items: stretch;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-family: var(--font-body);
 }
 
 .CorreoSetup-Left {

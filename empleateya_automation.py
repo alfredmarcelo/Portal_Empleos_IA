@@ -690,11 +690,10 @@ def _analizar_perfil_cv_con_ia_local(
         return resultado
 
     try:
-        from correos_pruebas import _seleccionar_modelo_ollama
-        from Pruebas_aplicar_vacantes import llamar_ollama_json
+        from deepseek_client import resolver_modelo_deepseek
+        from Pruebas_aplicar_vacantes import llamar_deepseek_json
 
-        ollama_url = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
-        modelo = _seleccionar_modelo_ollama(ollama_url)
+        modelo = resolver_modelo_deepseek()
         sys_prompt = (
             "Eres un especialista en perfiles laborales de Empléate Ya (República Dominicana). "
             "Analiza el CV y datos del usuario y devuelve ÚNICAMENTE JSON válido seleccionando opciones "
@@ -731,7 +730,7 @@ def _analizar_perfil_cv_con_ia_local(
                 '"tipo_conocimiento_inf", "nivel_informatica", "descripcion_experiencia", "municipio_objetivo".'
             ),
         }, ensure_ascii=False)
-        res_ia = llamar_ollama_json(sys_prompt, user_prompt, timeout=22.0)
+        res_ia = llamar_deepseek_json(sys_prompt, user_prompt, timeout=22.0)
         if isinstance(res_ia, dict) and res_ia:
             for k_src, k_dst in (
                 ("area_trabajo", "area_trabajo"),
@@ -745,8 +744,8 @@ def _analizar_perfil_cv_con_ia_local(
                 val = str(res_ia.get(k_src) or "").strip()
                 if val:
                     resultado[k_dst] = val[:500]
-            resultado["origen_ia"] = "ollama_local"
-            resultado["modelo_ia"] = modelo
+            resultado["origen_ia"] = "deepseek"
+            resultado["modelo_ia"] = str(res_ia.get("_modelo_usado") or modelo)
     except Exception:
         pass
     return resultado
@@ -1812,20 +1811,35 @@ async def asegurar_cuenta_y_sesion_empleateya(
     if context_externo is not None and page_externa is not None:
         return await _ejecutar_en_contexto(context_externo, page_externa)
 
-    async with async_playwright() as p:
-        browser = await lanzar_chromium_seguro(p, headless=headless)
-        ctx_kwargs: Dict[str, Any] = {"locale": "es-DO", "viewport": {"width": 1280, "height": 900}}
-        state_limpio = _preparar_storage_state_empleateya(state_path_final)
-        if state_limpio is not None:
-            ctx_kwargs["storage_state"] = state_limpio
-        context = await browser.new_context(**ctx_kwargs)
-        page = await context.new_page()
+    from sesion_persistente_browser import (
+        abrir_contexto_persistente_plataforma,
+        cerrar_contexto_persistente,
+    )
 
+    mismo_correo_ey = (not (plat_guardada.get("correo_usado") or "").strip()) or (
+        (plat_guardada.get("correo_usado") or "").strip().lower() == email_objetivo
+    )
+    pw_ctx = await async_playwright().start()
+    context, _, state_path_final, lock_handle, _ = await abrir_contexto_persistente_plataforma(
+        pw_ctx,
+        usuario_id=uid,
+        plataforma="empleateya",
+        headless=headless,
+        state_path=state_path_final,
+        mismo_correo=mismo_correo_ey,
+        locale="es-DO",
+        viewport={"width": 1280, "height": 900},
+        limpiar_oidc_expirado=True,
+    )
+    page = context.pages[0] if context.pages else await context.new_page()
+    try:
+        return await _ejecutar_en_contexto(context, page)
+    finally:
+        await cerrar_contexto_persistente(context=context, lock_handle=lock_handle)
         try:
-            return await _ejecutar_en_contexto(context, page)
-        finally:
-            await context.close()
-            await browser.close()
+            await pw_ctx.stop()
+        except Exception:
+            pass
 
 
 async def seleccionar_vacante_empleateya_con_ia(
@@ -1913,10 +1927,10 @@ async def seleccionar_vacante_empleateya_con_ia(
 
     muestra = elegibles[:15]
     try:
-        from Pruebas_aplicar_vacantes import llamar_ollama_json
-        import correos_pruebas as cp
+        from deepseek_client import resolver_modelo_deepseek
+        from Pruebas_aplicar_vacantes import llamar_deepseek_json
 
-        modelo = cp._seleccionar_modelo_ollama()
+        modelo = resolver_modelo_deepseek()
         sys_prompt = (
             "Eres un selector de empleo IA. Elige la vacante elegible más afín al currículum del candidato.\n"
             "Responde ÚNICAMENTE JSON válido: {\"indice\": <0-N>, \"afinidad_pct\": <0-100>, \"motivo\": \"...\"}."
@@ -1930,14 +1944,14 @@ async def seleccionar_vacante_empleateya_con_ia(
             },
             "vacantes_elegibles": [{"indice": i, **v} for i, v in enumerate(muestra)],
         }, ensure_ascii=False)
-        res_ia = llamar_ollama_json(sys_prompt, user_prompt, timeout=45.0)
+        res_ia = llamar_deepseek_json(sys_prompt, user_prompt, timeout=45.0)
         idx = int(res_ia.get("indice", 0))
         if idx < 0 or idx >= len(muestra):
             idx = 0
         elegida = dict(muestra[idx])
         elegida["afinidad_pct"] = res_ia.get("afinidad_pct", 85)
         elegida["motivo_ia"] = str(res_ia.get("motivo") or "Seleccionada por compatibilidad con el CV.")
-        elegida["modelo_ia"] = modelo
+        elegida["modelo_ia"] = str(res_ia.get("_modelo_usado") or modelo)
         elegida["total_elegibles"] = len(elegibles)
         elegida["url_oferta"] = f"{EMPLEATEYA_BASE}/#/empleo/buscar-empleo?id={elegida['id']}"
         return elegida
@@ -1978,14 +1992,25 @@ async def aplicar_vacante_empleateya(
     puesto_str = re.sub(r"\s+", " ", str(puesto_objetivo or "")).strip()
     state_path_inicial, _ = obtener_paths_plataforma_usuario(uid, plataforma="empleateya")
 
-    async with async_playwright() as p:
-        browser = await lanzar_chromium_seguro(p, headless=headless)
-        ctx_kwargs: Dict[str, Any] = {"locale": "es-DO", "viewport": {"width": 1280, "height": 900}}
-        state_limpio_ini = _preparar_storage_state_empleateya(state_path_inicial)
-        if state_limpio_ini is not None:
-            ctx_kwargs["storage_state"] = state_limpio_ini
-        context = await browser.new_context(**ctx_kwargs)
-        page = await context.new_page()
+    from sesion_persistente_browser import (
+        abrir_contexto_persistente_plataforma,
+        cerrar_contexto_persistente,
+    )
+
+    pw_ctx = await async_playwright().start()
+    context, _, state_path_inicial, lock_handle, _ = await abrir_contexto_persistente_plataforma(
+        pw_ctx,
+        usuario_id=uid,
+        plataforma="empleateya",
+        headless=headless,
+        state_path=state_path_inicial,
+        mismo_correo=True,
+        locale="es-DO",
+        viewport={"width": 1280, "height": 900},
+        limpiar_oidc_expirado=True,
+    )
+    page = context.pages[0] if context.pages else await context.new_page()
+    if True:
 
         salida: Dict[str, Any] = {
             "ok": False,
@@ -2370,5 +2395,8 @@ async def aplicar_vacante_empleateya(
                     salida["sesion_guardada"] = True
             except Exception:
                 pass
-            await context.close()
-            await browser.close()
+            await cerrar_contexto_persistente(context=context, lock_handle=lock_handle)
+            try:
+                await pw_ctx.stop()
+            except Exception:
+                pass

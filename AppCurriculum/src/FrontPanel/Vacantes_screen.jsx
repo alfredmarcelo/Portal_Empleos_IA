@@ -17,6 +17,8 @@ import {
     guardarEstadoLocalVacante,
     asegurarEstadosUsuarioCargados,
     registrarDisponibilidadAuto,
+    resolverPlataformaVacante,
+    resolverNombreSitioVacante,
     esPlataformaConCedula,
     usuarioTieneDocumento,
     obtenerEstadoNoExisteVacante,
@@ -80,21 +82,29 @@ export default function Vacantes_screen({ ofertaSeleccionada, cvSeleccionado = "
     const idOferta = String(payloadVacante.id_oferta_portal || payloadVacante.id_oferta || ofertaSeleccionada?.id || "");
     const urlOferta = payloadVacante.url_oferta || payloadVacante.URL || payloadVacante.url || "";
     const urlPostular = payloadVacante.url_postular || "";
-    const portalVacante = payloadVacante.portal || ofertaSeleccionada?.portal || payloadVacante.nombre_portal || "";
+    const portalVacante =
+        payloadVacante.portal ||
+        ofertaSeleccionada?.portal ||
+        payloadVacante.nombre_portal ||
+        payloadVacante.fuente ||
+        payloadVacante.Fuente ||
+        "";
     const infoVacActual = { idOferta, urlOferta, urlPostular, puesto: Puesto, empresa: empresaNombre, portal: portalVacante };
     const claveVacanteActual = obtenerClavesVacanteLocal(infoVacActual)[0];
     const claveVacanteActivaRef = useRef(claveVacanteActual);
     claveVacanteActivaRef.current = claveVacanteActual;
     const ejecucionCompartida = obtenerEstadoEjecucionAuto(usuarioId, infoVacActual, syncVersion);
     const estadoBdSync = buscarEstadoLocalVacante(usuario, infoVacActual, syncVersion);
-    const esEmpleateYa = esPlataformaConCedula(ofertaSeleccionada);
-    const esChiripas = /chiripas\.com|chiripas/i.test(`${urlOferta} ${urlPostular} ${portalVacante}`);
-    const esComputrabajo = /computrabajo\.com|computrabajo/i.test(`${urlOferta} ${urlPostular} ${portalVacante}`);
-    const esAldaba = /aldaba\.com|aldaba/i.test(`${urlOferta} ${urlPostular} ${portalVacante}`);
-    const esTuEmpleoRD = /tuempleord\.do|tu\s*empleo\s*rd|tuempleord/i.test(`${urlOferta} ${urlPostular} ${portalVacante}`);
-    const portalKey = esEmpleateYa ? "empleateya" : esChiripas ? "chiripas" : esComputrabajo ? "computrabajo" : esAldaba ? "aldaba" : esTuEmpleoRD ? "tuempleord" : "trabajosdiarios";
+    const portalKey = resolverPlataformaVacante(infoVacActual);
+    const sitioOrigen = resolverNombreSitioVacante(infoVacActual);
+    const esPlataformaCedula = esPlataformaConCedula(ofertaSeleccionada);
+    const esEmpleateYa = portalKey === "empleateya";
+    const esChiripas = portalKey === "chiripas";
+    const esComputrabajo = portalKey === "computrabajo";
+    const esAldaba = portalKey === "aldaba";
+    const esTuEmpleoRD = portalKey === "tuempleord";
     const tieneDocumentoUsuario = usuarioTieneDocumento(usuario);
-    const faltaCedulaParaPlataforma = Boolean(estaAutenticado && esEmpleateYa && !tieneDocumentoUsuario);
+    const faltaCedulaParaPlataforma = Boolean(estaAutenticado && (esEmpleateYa || esPlataformaCedula) && !tieneDocumentoUsuario);
     const estadoNoExisteSync = !estadoVacanteBd?.postulada
         ? obtenerEstadoNoExisteVacante(usuario, ofertaSeleccionada, syncVersion)
         : null;
@@ -513,7 +523,12 @@ export default function Vacantes_screen({ ofertaSeleccionada, cvSeleccionado = "
 
                 <div className="Vacantes-Info-Container">
                     <div className="Vacantes-Header">
-                        <h2 className="Vacantes-Title">{Puesto}</h2>
+                        <div className="Vacantes-Title-Group">
+                            <h2 className="Vacantes-Title">{Puesto}</h2>
+                            {sitioOrigen && (
+                                <span className="Vacantes-Origin-Label">{sitioOrigen}</span>
+                            )}
+                        </div>
                         <div className="Vacantes-Header-Tags">
                             {esVacanteNoExiste && (
                                 <span className="Vacantes-Tag is-expired" title={motivoNoExiste}>
@@ -526,29 +541,28 @@ export default function Vacantes_screen({ ofertaSeleccionada, cvSeleccionado = "
                     </div>
 
                     <div id="Vacantes-Apply-Container">
-                        {estadoVacanteBd?.postulada ? <div></div> : <button
-                            type="button"
-                            id="Vacantes-Apply-Button"
-                            className={`Vacantes-Apply-Btn ${esVacanteNoExiste ? "btn-blocked" : "btn-primary"}`}
-                            onClick={handleAplicarManual}
-                            disabled={Boolean(estadoVacanteBd?.postulada || esVacanteNoExiste)}
-                            title={
-                                esVacanteNoExiste
-                                    ? motivoNoExiste
-                                    : estadoVacanteBd?.postulada
-                                        ? "Ya te postulaste a esta vacante"
-                                        : "Abrir vacante"
-                            }
-                        >
-                            {esVacanteNoExiste ? <FiLock size={14} /> : estadoVacanteBd?.postulada && <FiCheck size={14} />}
-                            <span>
-                                {esVacanteNoExiste
-                                    ? "Vacante no disponible"
-                                    : estadoVacanteBd?.postulada
-                                        ? "Ya postulada"
-                                        : "Aplicar"}
-                            </span>
-                        </button>}
+                        {estadoVacanteBd?.postulada ? (
+                            <button
+                                type="button"
+                                id="Vacantes-Manual-Button"
+                                className="Vacantes-Apply-Btn btn-primary"
+                                onClick={handleAplicarManual}
+                            >
+                                <span>Ver seguimiento</span>
+                            </button>
+                        ) : (
+                            <button
+                                type="button"
+                                id="Vacantes-Apply-Button"
+                                className={`Vacantes-Apply-Btn ${esVacanteNoExiste ? "btn-blocked" : "btn-primary"}`}
+                                onClick={handleAplicarManual}
+                                disabled={Boolean(esVacanteNoExiste)}
+                                title={esVacanteNoExiste ? motivoNoExiste : "Abrir vacante"}
+                            >
+                                {esVacanteNoExiste && <FiLock size={14} />}
+                                <span>{esVacanteNoExiste ? "Vacante no disponible" : "Aplicar"}</span>
+                            </button>
+                        )}
                         <button
                             type="button"
                             id="Vacantes-AutoApply-Button"
@@ -616,14 +630,6 @@ export default function Vacantes_screen({ ofertaSeleccionada, cvSeleccionado = "
                                                             : "Aplicar automatización"}
                             </span>
                         </button>
-                        {estadoVacanteBd?.postulada && <button
-                            type="button"
-                            id="Vacantes-Manual-Button"
-                            className="Vacantes-Apply-Btn btn-primary"
-                            onClick={handleAplicarManual}
-                        >
-                            <span>Ver seguimiento</span>
-                        </button>}
                     </div>
 
                     {/* Grid de Detalles Simétrico: 2 Columnas balanceadas con micro-tarjetas */}

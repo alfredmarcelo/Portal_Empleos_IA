@@ -15,14 +15,17 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import Pruebas_aplicar_vacantes as pav
 from Qdrant_search import buscar as buscar_qdrant
 from busqueda_semantica_ia import (
+    QDRANT_COLLECTION,
     clasificar_intencion_busqueda,
     construir_resumen_markdown_ampliado,
     ejecutar_busqueda_semantica_inteligente,
+    qdrant_cliente,
 )
 from chat_automatizacion import (
     _construir_query_cv,
@@ -34,9 +37,11 @@ from chat_automatizacion import (
 from curriculums_db import db_get_curriculum, db_list_curriculums
 from postulaciones_db import (
     _normalizar_url,
+    PORTALES_CON_PREFIJO_ID,
     db_consultar_estado_vacante_usuario,
     db_listar_mapa_vacantes_inexistentes,
     detectar_plataforma_url,
+    es_oferta_automatizable,
     extraer_id_numerico_vacante,
     resolver_nombre_portal_vacante,
     resolver_vacante_key,
@@ -110,6 +115,8 @@ def _construir_item_catalogo(
     incluir_meta: bool = True,
 ) -> Optional[Dict[str, Any]]:
     """Normaliza coordenadas, portal/automatización y excluye vacantes marcadas como inexistentes."""
+    from arbol_atributos_busqueda import calcular_metro_cercano
+
     payload = dict(raw_payload or {})
     c_lat, c_lng = resolver_coordenadas(payload)
     payload["latitud"] = c_lat
@@ -117,6 +124,11 @@ def _construir_item_catalogo(
     payload["ubicacion_exacta"] = bool(c_lat is not None and c_lng is not None)
     if c_lat is None or c_lng is None:
         payload["info_ubicacion"] = "No se encontraron coordenadas del sitio"
+    elif not payload.get("estacion_metro_cercana"):
+        est_m, dist_m = calcular_metro_cercano(c_lat, c_lng)
+        if est_m is not None:
+            payload["estacion_metro_cercana"] = est_m
+            payload["distancia_metro_m"] = dist_m
 
     match_json = pav.resolver_vacante_desde_json(
         id_oferta=payload.get("id_oferta") or point_id,
@@ -126,14 +138,11 @@ def _construir_item_catalogo(
         plataforma=payload.get("portal"),
     )
     url_eval = payload.get("url_oferta") or payload.get("URL") or payload.get("url_postular") or ""
+    url_post_eval = payload.get("url_postular") or (match_json or {}).get("url_postular") or ""
     portal_eval = payload.get("portal") or (match_json or {}).get("portal") or ""
-    plat_check = detectar_plataforma_url(
-        url_eval,
-        payload.get("url_postular") or (match_json or {}).get("url_postular") or "",
-        portal_eval,
-    )
-    es_tuempleord = plat_check == "tuempleord" and "tuempleord.do/empleo/" in (url_eval or "").lower()
-    payload["disponible_automatizacion"] = bool(match_json or es_tuempleord)
+    email_eval = str(payload.get("email") or payload.get("Email") or (match_json or {}).get("email") or "").strip()
+    es_auto, _ = es_oferta_automatizable(url_eval, url_post_eval, portal_eval, email_eval)
+    payload["disponible_automatizacion"] = bool(es_auto and (match_json or es_auto))
 
     if match_json:
         if not payload.get("id_oferta") and match_json.get("id_oferta"):
@@ -153,7 +162,7 @@ def _construir_item_catalogo(
         url_vacante=url_eval,
         plataforma=portal_eval,
     )
-    payload["requiere_cedula"] = bool(plat_payload == "empleateya")
+    payload["requiere_cedula"] = bool(plat_payload in ("empleateya", "empleosnet"))
 
     id_norm_p = extraer_id_numerico_vacante(
         id_oferta=payload.get("id_oferta") or point_id,
@@ -172,7 +181,7 @@ def _construir_item_catalogo(
     plat_slug_p = detectar_plataforma_url(url_eval, payload.get("url_postular") or "", portal_eval)
     clave_id_p = (
         f"{plat_slug_p}:id:{id_norm_p}"
-        if plat_slug_p in ("empleateya", "chiripas", "computrabajo", "aldaba", "tuempleord") and id_norm_p
+        if plat_slug_p in PORTALES_CON_PREFIJO_ID and id_norm_p
         else (f"id:{id_norm_p}" if id_norm_p else "")
     )
     info_inex = (
@@ -280,6 +289,268 @@ def buscar_vacantes_catalogo(
     return vacantes_list
 
 
+_PATRON_TODAS_VACANTES = re.compile(
+    r"^(?:(?:ver|explorar|mostrar|listar|buscar)\s+)?todas(?:\s+las)?\s+(?:vacantes|ofertas|oportunidades)$|"
+    r"^(?:(?:ver|explorar|mostrar|listar|buscar)\s+)?todos\s+los\s+(?:empleos|puestos|trabajos)$",
+    re.IGNORECASE,
+)
+
+_PATRON_MEJORES_PAGADAS = re.compile(
+    r"^(?:(?:ver|explorar|mostrar|listar|buscar)\s+)?(?:las?\s+)?(?:vacantes\s+|empleos\s+|ofertas\s+|puestos\s+)?"
+    r"(?:mejor(?:es)?\s+pagad[ao]s?|mejor(?:es)?\s+sueldos?|mejor(?:es)?\s+salarios?|mejor(?:es)?\s+compensaciones?|mayor\s+sueldo|mayor\s+salario)$",
+    re.IGNORECASE,
+)
+
+_CATALOGO_SNAPSHOT_CACHE: Dict[str, Dict[str, Any]] = {}
+_CATALOGO_CACHE_TTL_SEG = 60.0
+
+
+def detectar_modo_busqueda_rapida(texto: str) -> Optional[str]:
+    """Detecta las consultas de Búsqueda Rápida ('Todas las vacantes' y 'Mejores pagadas')."""
+    txt = _norm_txt(texto)
+    if not txt:
+        return None
+    if _PATRON_TODAS_VACANTES.match(txt):
+        return "todas"
+    if _PATRON_MEJORES_PAGADAS.match(txt):
+        return "mejores_pagadas"
+    return None
+
+
+def calcular_equivalente_salario_dop(payload: Dict[str, Any]) -> float:
+    """
+    Estima la compensación mensual equivalente en RD$ (DOP) a partir de `Sueldo` y `Sueldo_Texto`
+    para ordenar correctamente vacantes locales (RD$) y remotas (US$/USD/EUR, mensuales o anuales).
+    Devuelve 0.0 si no hay monto numérico explícito (p. ej. 'A convenir').
+    """
+    if not isinstance(payload, dict):
+        return 0.0
+
+    sueldo_txt = str(payload.get("Sueldo_Texto") or payload.get("salario_mostrado") or "").strip()
+    sueldo_txt_low = sueldo_txt.lower()
+    raw_num = payload.get("Sueldo") if payload.get("Sueldo") is not None else payload.get("sueldo")
+
+    val_num = 0.0
+    if isinstance(raw_num, (int, float)):
+        val_num = float(raw_num)
+    elif isinstance(raw_num, str):
+        digits = re.findall(r"\d[\d.,]*", raw_num)
+        if digits:
+            try:
+                val_num = float(digits[-1].replace(",", ""))
+            except ValueError:
+                val_num = 0.0
+
+    if val_num <= 0 and sueldo_txt:
+        if any(k in sueldo_txt_low for k in ("convenir", "negociable", "no especificad", "competitivo")):
+            return 0.0
+        nums_txt: List[float] = []
+        for raw_m in re.findall(r"\d[\d.,]*", sueldo_txt):
+            limpio = raw_m.replace(",", "")
+            if limpio.count(".") > 1:
+                limpio = limpio.replace(".", "")
+            elif "." in limpio and len(limpio.split(".")[-1]) == 3:
+                limpio = limpio.replace(".", "")
+            try:
+                f_val = float(limpio)
+                if f_val > 0:
+                    nums_txt.append(f_val)
+            except ValueError:
+                pass
+        if nums_txt:
+            val_num = sum(nums_txt) / len(nums_txt) if len(nums_txt) >= 2 else nums_txt[0]
+
+    if val_num <= 0:
+        return 0.0
+
+    es_usd = bool(
+        re.search(r"\b(?:usd|d[oó]lares?|dollars?)\b|us\$|\$(?!\s*rd)", sueldo_txt_low)
+        and "rd$" not in sueldo_txt_low
+        and "dop" not in sueldo_txt_low
+    )
+    es_eur = bool(re.search(r"\b(?:eur|euros?)\b|€", sueldo_txt_low))
+    por_hora = bool(re.search(r"(?:/\s*h(?:r|ora)?\b|\bpor\s+hora\b|\bper\s+hour\b|\bhourly\b)", sueldo_txt_low))
+    es_anual = bool(re.search(r"(?:\banual(?:es)?\b|/\s*(?:yr|year|a[nñ]o)\b|\bannual\b|\byearly\b)", sueldo_txt_low))
+    es_quincenal = bool(re.search(r"\bquincenal(?:es)?\b", sueldo_txt_low))
+    es_semanal = bool(re.search(r"\bsemanal(?:es)?\b", sueldo_txt_low))
+
+    mensual = val_num
+    if por_hora:
+        mensual = val_num * 160.0
+    elif es_anual or (es_usd and val_num >= 20000.0):
+        mensual = val_num / 12.0
+    elif es_quincenal:
+        mensual = val_num * 2.0
+    elif es_semanal:
+        mensual = val_num * 4.33
+
+    if es_usd:
+        return round(mensual * 60.0, 2)
+    if es_eur:
+        return round(mensual * 65.0, 2)
+    return round(mensual, 2)
+
+
+def _es_inexistente_rapido(
+    payload: Dict[str, Any],
+    point_id: Any,
+    mapa_inexistentes: Dict[str, Any],
+) -> bool:
+    if not mapa_inexistentes:
+        return False
+    url_of = str(payload.get("url_oferta") or payload.get("URL") or "").strip()
+    url_post = str(payload.get("url_postular") or "").strip()
+    portal_nom = str(payload.get("portal") or "").strip()
+    id_of = extraer_id_numerico_vacante(
+        id_oferta=payload.get("id_oferta") or point_id,
+        url_oferta=url_of,
+        url_postular=url_post,
+    )
+    plat_slug = detectar_plataforma_url(url_of, url_post, portal_nom)
+    clave_id = (
+        f"{plat_slug}:id:{id_of}"
+        if plat_slug in PORTALES_CON_PREFIJO_ID and id_of
+        else (f"id:{id_of}" if id_of else "")
+    )
+    if clave_id and clave_id in mapa_inexistentes:
+        return True
+    url_norm = _normalizar_url(url_of).lower()
+    if url_norm and f"url:{url_norm}" in mapa_inexistentes:
+        return True
+    vkey = resolver_vacante_key(
+        id_oferta=id_of or payload.get("id_oferta") or point_id,
+        url_oferta=url_of,
+        url_postular=url_post,
+        puesto=payload.get("Puesto") or "",
+        empresa=payload.get("Nombre_Empresa") or "",
+        nombre_portal=portal_nom,
+    )
+    return bool(vkey and vkey in mapa_inexistentes)
+
+
+def _fecha_orden_vacante(payload: Dict[str, Any]) -> str:
+    raw = str(payload.get("Fecha_Publicacion") or payload.get("fecha_publicacion") or payload.get("Fecha") or "").strip()
+    m_iso = re.search(r"(\d{4})-(\d{2})-(\d{2})", raw)
+    if m_iso:
+        return f"{m_iso.group(1)}-{m_iso.group(2)}-{m_iso.group(3)}"
+    m_lat = re.search(r"(\d{2})/(\d{2})/(\d{4})", raw)
+    if m_lat:
+        return f"{m_lat.group(3)}-{m_lat.group(2)}-{m_lat.group(1)}"
+    return ""
+
+
+def _obtener_catalogo_ordenado(
+    modo_catalogo: str,
+    mapa_inexistentes: Dict[str, Any],
+    forzar_refresco: bool = False,
+) -> List[Tuple[Any, Dict[str, Any]]]:
+    ahora = time.time()
+    inex_len = len(mapa_inexistentes)
+    cached = _CATALOGO_SNAPSHOT_CACHE.get(modo_catalogo)
+    if (
+        not forzar_refresco
+        and cached
+        and cached.get("inex_len") == inex_len
+        and (ahora - float(cached.get("ts") or 0.0)) < _CATALOGO_CACHE_TTL_SEG
+    ):
+        return cached["entries"]
+
+    entries: List[Tuple[float, str, str, Any, Dict[str, Any]]] = []
+    next_offset = None
+    while True:
+        lote, next_offset = qdrant_cliente.scroll(
+            collection_name=QDRANT_COLLECTION,
+            with_payload=True,
+            with_vectors=False,
+            limit=1000,
+            offset=next_offset,
+        )
+        if not lote:
+            break
+        for pt in lote:
+            pl = dict(getattr(pt, "payload", {}) or {})
+            if _es_inexistente_rapido(pl, pt.id, mapa_inexistentes):
+                continue
+            sal_dop = calcular_equivalente_salario_dop(pl)
+            if modo_catalogo == "mejores_pagadas" and sal_dop <= 0.0:
+                continue
+            entries.append((
+                sal_dop,
+                _fecha_orden_vacante(pl),
+                str(pt.id),
+                pt.id,
+                pl,
+            ))
+        if not next_offset:
+            break
+
+    if modo_catalogo == "mejores_pagadas":
+        entries.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+    else:
+        entries.sort(key=lambda x: (x[1], x[2]), reverse=True)
+
+    ordered = [(pt_id, pl) for _, _, _, pt_id, pl in entries]
+    _CATALOGO_SNAPSHOT_CACHE[modo_catalogo] = {
+        "ts": ahora,
+        "inex_len": inex_len,
+        "entries": ordered,
+    }
+    return ordered
+
+
+def buscar_catalogo_paginado(
+    modo_catalogo: str,
+    *,
+    offset: int = 0,
+    limit: int = 30,
+) -> Dict[str, Any]:
+    """
+    Devuelve una página del catálogo Qdrant (`todas` con lazy load o `mejores_pagadas`
+    ordenadas de mayor a menor sueldo equivalente en DOP), enriquecida solo para la página pedida.
+    """
+    modo = "mejores_pagadas" if modo_catalogo == "mejores_pagadas" else "todas"
+    off = max(0, int(offset or 0))
+    lim = max(1, min(60, int(limit or 30)))
+
+    try:
+        _, mapa_inexistentes = db_listar_mapa_vacantes_inexistentes()
+    except Exception:
+        mapa_inexistentes = {}
+
+    ordenados = _obtener_catalogo_ordenado(
+        modo,
+        mapa_inexistentes,
+        forzar_refresco=(off == 0),
+    )
+    total = len(ordenados)
+    items: List[Dict[str, Any]] = []
+    cursor = off
+
+    while cursor < total and len(items) < lim:
+        pt_id, pl = ordenados[cursor]
+        cursor += 1
+        item = _construir_item_catalogo(
+            pl,
+            point_id=pt_id,
+            mapa_inexistentes=mapa_inexistentes,
+            score=1.0,
+            incluir_meta=False,
+        )
+        if item is not None:
+            items.append(item)
+
+    has_more = cursor < total
+    return {
+        "vacantes": items,
+        "total": total,
+        "offset": off,
+        "limit": lim,
+        "next_offset": cursor if has_more else None,
+        "has_more": has_more,
+        "modo_rapido": modo,
+    }
+
+
 def detectar_intencion_busqueda_vacantes_chat(
     texto_usuario: str,
     accion_chat: Optional[str] = None,
@@ -302,6 +573,9 @@ def detectar_intencion_busqueda_vacantes_chat(
     if detectar_intencion_automatizacion_chat(txt, messages=messages, accion_chat=accion_chat):
         return False
 
+    from arbol_atributos_busqueda import extraer_arbol_atributos_busqueda
+    atributos_busq = extraer_arbol_atributos_busqueda(txt)
+
     # No interceptar búsquedas web explícitas ni enlaces externos
     if "http://" in txt_norm or "https://" in txt_norm or _PATRON_WEB_EXTERNA.search(txt_norm):
         return False
@@ -315,7 +589,20 @@ def detectar_intencion_busqueda_vacantes_chat(
         return False
 
     tiene_sustantivo_empleo = bool(_PATRON_SUSTANTIVO_EMPLEO.search(txt_norm))
+    es_pregunta_puntual_sobre_puesto = bool(
+        re.search(
+            r"\b(?:c[oó]mo\s+(?:llego|llegar|aplicar|postular)|(?:de|en)\s+est[ae]\s+(?:vacante|empleo|oferta|puesto)|cual\s+es\s+(?:el|la)\s+(?:ubicaci[oó]n|mapa|direcci[oó]n))\b",
+            txt_norm,
+        )
+    )
     if not tiene_sustantivo_empleo:
+        # Búsquedas directas por atributos del árbol ("automatizables", "con mapa", "ubicacion de metro", "cerca del metro")
+        if (
+            atributos_busq.get("activos")
+            and not es_pregunta_puntual_sobre_puesto
+            and not re.match(r"^(?:como|por\s+que|que\s+(?:es|son|significa))\b", txt_norm)
+        ):
+            return True
         # Detectar frases abiertas/sorpresa/recomendación personal también dentro del Chat IA
         decision_ia = clasificar_intencion_busqueda(txt, permitir_llm_ambiguo=False)
         if decision_ia.get("modo") in ("ampliada_cv", "mixta_tema_cv") and not _PATRON_DETALLE_PUNTUAL.search(txt_norm):
@@ -328,12 +615,19 @@ def detectar_intencion_busqueda_vacantes_chat(
         return False
 
     # Si solo pregunta por detalles puntuales sin verbo de búsqueda ("¿Cuál es el sueldo o requisitos?")
-    if _PATRON_DETALLE_PUNTUAL.search(txt_norm) and not re.search(
-        r"\b(?:busca(?:me|r)?|encuentra(?:me)?|muestra(?:me)?|ensena(?:me)?|hay|tienes?|tienen|dame|recomienda(?:me)?)\b",
-        txt_norm,
-        re.IGNORECASE,
+    if (
+        _PATRON_DETALLE_PUNTUAL.search(txt_norm)
+        and not atributos_busq.get("activos")
+        and not re.search(
+            r"\b(?:busca(?:me|r)?|encuentra(?:me)?|muestra(?:me)?|ensena(?:me)?|hay|tienes?|tienen|dame|recomienda(?:me)?)\b",
+            txt_norm,
+            re.IGNORECASE,
+        )
     ):
         return False
+
+    if atributos_busq.get("activos"):
+        return True
 
     if _PATRON_DISPARADOR_BUSQUEDA.search(txt_norm):
         return True
@@ -519,7 +813,15 @@ def _ejecutar_busqueda_sync(
     cv_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Ejecuta la lógica síncrona de búsqueda en Qdrant y construcción del payload de chat."""
+    from arbol_atributos_busqueda import (
+        evaluar_atributos_vacante,
+        cumple_atributos_busqueda,
+        resumir_etiqueta_atributos,
+    )
+
     decision_chat = clasificar_intencion_busqueda(texto_usuario, permitir_llm_ambiguo=True)
+    atributos_chat = decision_chat.get("atributos") or {}
+
     if decision_chat.get("modo") in ("ampliada_cv", "mixta_tema_cv"):
         resultados_ia, res_meta_ia = buscar_vacantes_catalogo(
             texto_usuario,
@@ -528,7 +830,7 @@ def _ejecutar_busqueda_sync(
             cv_id=cv_id,
             retornar_detalle_ia=True,
         )
-        if resultados_ia:
+        if resultados_ia or atributos_chat.get("activos"):
             limpias_ia = [_limpiar_item_para_respuesta(it, usuario_id=usuario_id) for it in resultados_ia[:MAX_VACANTES_PANEL_CHAT]]
             destacadas_ia = [_construir_resumen_tarjeta(it) for it in limpias_ia[:MAX_VACANTES_TARJETA_CHAT]]
             cvs_usados_ia = res_meta_ia.get("cvs_usados") or []
@@ -555,6 +857,10 @@ def _ejecutar_busqueda_sync(
 
     query_limpia, pide_cv = extraer_consulta_busqueda_chat(texto_usuario)
 
+    # Si solo escribió atributos del árbol (ej. "con ubicacion de metro") asegurar query no vacía
+    if not query_limpia and atributos_chat.get("activos"):
+        query_limpia = " ".join(atributos_chat.get("keywords_detectadas") or []).strip() or texto_usuario
+
     # Si no especificó un tema concreto y tampoco hay sesión/CV, pedir precisión al usuario
     if not query_limpia and (not usuario_id or usuario_id == "default_user"):
         msg_pedir = (
@@ -574,7 +880,20 @@ def _ejecutar_busqueda_sync(
     etiqueta_query = query_limpia
 
     if query_limpia and pide_cv and usuario_id and usuario_id != "default_user":
-        resultados, etiqueta_query, cv_usado = _buscar_por_curriculums(usuario_id, cv_id, tema_extra=query_limpia)
+        tema_cv_busq = str(atributos_chat.get("texto_residual") or query_limpia).strip()
+        resultados, etiqueta_query, cv_usado = _buscar_por_curriculums(usuario_id, cv_id, tema_extra=tema_cv_busq)
+        if atributos_chat.get("activos") and resultados:
+            resultados = [
+                it for it in resultados
+                if cumple_atributos_busqueda(
+                    evaluar_atributos_vacante(
+                        it.get("payload") or {},
+                        point_id=it.get("id"),
+                        estacion_objetivo=atributos_chat.get("estacion_metro"),
+                    ),
+                    atributos_chat,
+                )
+            ]
         if not resultados:
             etiqueta_query = query_limpia
             resultados = buscar_vacantes_catalogo(query_limpia)

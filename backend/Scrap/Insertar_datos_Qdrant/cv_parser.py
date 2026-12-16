@@ -1763,10 +1763,67 @@ def _sanitizar_y_verificar_cv(
     if any(enlaces_final.values()):
         campos_extra_activos.append("Enlaces")
 
+    mejoras_realizadas: List[str] = []
+    titulo_card_orig = str(orig_cv.get("profesion") or "").strip()
+    if profesion_titulo != titulo_orig or profesion_card != titulo_card_orig:
+        mejoras_realizadas.append("Titular y encabezado profesional optimizados")
+
+    if resumen_final != resumen_orig:
+        if resumen_orig:
+            mejoras_realizadas.append("Resumen profesional reestructurado en tono ejecutivo")
+        else:
+            mejoras_realizadas.append("Resumen profesional sintetizado con tus datos reales")
+
+    orig_exp_descs = [
+        _normalizar_vinetas(item.get("descripcion") or "")
+        for item in orig_exp
+        if isinstance(item, dict)
+    ]
+    exp_mejoradas = 0
+    for idx_e, item_f in enumerate(experiencia_final):
+        desc_ant = orig_exp_descs[idx_e] if idx_e < len(orig_exp_descs) else ""
+        puesto_ant = str(orig_exp[idx_e].get("puesto") or "").strip() if idx_e < len(orig_exp) and isinstance(orig_exp[idx_e], dict) else ""
+        if item_f.get("descripcion") != desc_ant or item_f.get("puesto") != puesto_ant:
+            exp_mejoradas += 1
+    if exp_mejoradas > 0:
+        mejoras_realizadas.append(
+            f"Experiencia laboral: viñetas de acción y redacción pulidas en {exp_mejoradas} puesto(s)"
+        )
+
+    orig_skills_clean = [str(s or "").strip() for s in orig_skills if str(s or "").strip()]
+    if skills_final != orig_skills_clean and skills_final:
+        if len(skills_final) < len(orig_skills_clean):
+            mejoras_realizadas.append("Habilidades deduplicadas, estandarizadas y ordenadas")
+        else:
+            mejoras_realizadas.append("Habilidades estandarizadas y organizadas por relevancia")
+
+    if len(certificaciones_final) > len(orig_cert):
+        mejoras_realizadas.append(
+            f"Certificaciones y cursos organizados en sección propia ({len(certificaciones_final)})"
+        )
+    elif certificaciones_final != orig_cert or educacion_final != orig_edu:
+        mejoras_realizadas.append("Formación académica y certificaciones normalizadas")
+
+    if len(idiomas_final) > len(orig_idiomas):
+        mejoras_realizadas.append(f"Idiomas separados y organizados ({len(idiomas_final)})")
+    elif idiomas_final != orig_idiomas and idiomas_final:
+        mejoras_realizadas.append("Sección de idiomas normalizada")
+
+    if proyectos_final != orig_proj and proyectos_final:
+        mejoras_realizadas.append(f"Proyectos destacados reestructurados ({len(proyectos_final)})")
+
+    orig_enlaces_norm = {k: str(orig_enlaces.get(k) or "").strip() for k in ("linkedin", "github", "portafolio")}
+    if enlaces_final != orig_enlaces_norm and any(enlaces_final.values()):
+        mejoras_realizadas.append("Enlaces profesionales organizados")
+
     resultado = dict(orig_cv)
     resultado["profesion"] = profesion_card
     resultado["datos"] = datos_limpios
-    return {"cv": resultado, "campos_extra_activos": campos_extra_activos}
+    return {
+        "cv": resultado,
+        "campos_extra_activos": campos_extra_activos,
+        "mejoras_realizadas": mejoras_realizadas,
+    }
 
 
 async def _seleccionar_modelo_ollama(client: httpx.AsyncClient) -> str:
@@ -1916,6 +1973,7 @@ Devuelve ÚNICAMENTE el objeto JSON válido."""
         "model_used": model_to_use,
         "cv": verificado["cv"],
         "campos_extra_activos": verificado["campos_extra_activos"],
+        "mejoras_realizadas": verificado.get("mejoras_realizadas", []),
     }
 
 

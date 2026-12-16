@@ -51,6 +51,7 @@ from postulaciones_db import (  # noqa: E402
     extraer_id_numerico_vacante,
     get_inexistentes_collection,
     get_postulaciones_db,
+    PORTALES_CON_PREFIJO_ID,
     resolver_nombre_portal_vacante,
     resolver_vacante_key,
 )
@@ -98,7 +99,7 @@ def _extraer_claves_descriptor(
     if vkey:
         claves.add(vkey)
     if id_norm:
-        if plat in ("empleateya", "chiripas", "computrabajo", "aldaba", "tuempleord"):
+        if plat in PORTALES_CON_PREFIJO_ID:
             claves.add(f"{plat}:id:{id_norm}")
         else:
             claves.add(f"id:{id_norm}")

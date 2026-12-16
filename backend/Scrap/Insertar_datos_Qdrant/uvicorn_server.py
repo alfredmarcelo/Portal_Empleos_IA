@@ -38,7 +38,12 @@ import httpx
 import json
 from IA_Chat import route as IA_Chat, Abrir_session_Chat, prompt as IA_Prompt
 from busqueda_semantica_ia import construir_resumen_markdown_ampliado
-from chat_busqueda import buscar_vacantes_catalogo, resolver_coordenadas
+from chat_busqueda import (
+    buscar_catalogo_paginado,
+    buscar_vacantes_catalogo,
+    detectar_modo_busqueda_rapida,
+    resolver_coordenadas,
+)
 from chat_ollama import route as chat_ollama_route
 from cv_parser import router as cv_parser_route
 from curriculums_db import router as curriculums_route, init_curriculums_db
@@ -49,6 +54,7 @@ from postulaciones_db import (
     init_postulaciones_db,
     router as postulaciones_route,
 )
+from pruebas_ia_sandbox import router as pruebas_ia_sandbox_route
 
 import time
 
@@ -88,6 +94,7 @@ app.include_router(aplicacion_route)
 app.include_router(correo_verificacion_route)
 app.include_router(usuarios_route)
 app.include_router(postulaciones_route)
+app.include_router(pruebas_ia_sandbox_route)
 
 # Inicializar colecciones en MongoDB
 try:
@@ -172,6 +179,9 @@ class user_prompt(BaseModel):
     prompt: str
     usuario_id: Optional[str] = ""
     cv_id: Optional[str] = "automatico"
+    offset: Optional[int] = 0
+    limit: Optional[int] = 30
+    modo_rapido: Optional[str] = None
 
 @app.post('/prueba/')
 def obtener_datos(datos: datos):
@@ -181,8 +191,47 @@ def obtener_datos(datos: datos):
 @app.post('/pruebas_frontend/')
 async def obtener_prompt_usuario(prompt: user_prompt):
     print(f'buscando vacante para prompt: "{prompt.prompt}" (usuario={prompt.usuario_id or "anon"}, cv={prompt.cv_id or "automatico"})')
-    # Búsqueda directa en Qdrant con ampliación semántica en árbol para consultas abiertas/"Sorpréndeme"
+    # Búsqueda directa en Qdrant con soporte paginado (Todas las vacantes / Mejores pagadas) y árbol semántico IA
     try:
+        modo_rapido = (prompt.modo_rapido or "").strip().lower() or detectar_modo_busqueda_rapida(prompt.prompt)
+        if modo_rapido in ("todas", "mejores_pagadas"):
+            off = max(0, int(prompt.offset or 0))
+            lim = max(1, min(60, int(prompt.limit or 30)))
+            cat = buscar_catalogo_paginado(modo_rapido, offset=off, limit=lim)
+            vacantes_list = cat["vacantes"]
+            total_cat = cat["total"]
+            if not vacantes_list and off == 0:
+                print(f"No se encontraron puntos activos en Qdrant para modo '{modo_rapido}'")
+                return {'datos': 'Vacio'}
+
+            if modo_rapido == "mejores_pagadas":
+                ia_text = (
+                    f"### Vacantes Mejores Pagadas 💰\n\n"
+                    f"Encontramos **{total_cat} vacantes con compensación publicada**, ordenadas de mayor a menor sueldo equivalente mensual (cargando en bloques de {lim} al desplazarte por la lista).\n\n"
+                    f"💡 *Selecciona cualquier vacante para ver su salario, ubicación en el mapa y postular.*"
+                )
+            else:
+                ia_text = (
+                    f"### Todas las Vacantes Disponibles 📋\n\n"
+                    f"Explorando el catálogo completo con **{total_cat} vacantes activas** (se cargan {lim} por bloque automáticamente al bajar por la lista).\n\n"
+                    f"💡 *Selecciona cualquier vacante para consultar requisitos, mapa y aplicar.*"
+                )
+
+            return {
+                'datos': {
+                    'IA_text': ia_text if off == 0 else "",
+                    'Vacantes': vacantes_list,
+                    'total_vacantes': total_cat,
+                    'has_more': cat["has_more"],
+                    'next_offset': cat["next_offset"],
+                    'modo_rapido': modo_rapido,
+                    'modo_ia': "catalogo_paginado",
+                    'rama_ia': modo_rapido,
+                    'cvs_usados': [],
+                    'atributos_ia': {},
+                }
+            }
+
         vacantes_list, meta_ia = buscar_vacantes_catalogo(
             prompt.prompt,
             incluir_meta=False,
@@ -203,11 +252,14 @@ async def obtener_prompt_usuario(prompt: user_prompt):
                 sin_cv=bool(meta_ia.get("sin_cv")),
             )
         else:
+            from arbol_atributos_busqueda import resumir_etiqueta_atributos
             top_puestos = [v['payload'].get('Puesto', '') for v in vacantes_list[:5] if v['payload'].get('Puesto')]
             resumen_bullets = "\n".join([f"- **{p}**" for p in top_puestos])
+            et_atr = resumir_etiqueta_atributos(decision.get("atributos"))
+            nota_atr = f"\n\n🌳 **Filtros de árbol activos:** {et_atr}" if et_atr else ""
             ia_text = (
                 f"### Resultados de la Búsqueda 🎯\n\n"
-                f"Hemos identificado **{len(vacantes_list)} vacantes** que coinciden con tu búsqueda de **'{prompt.prompt}'**:\n\n"
+                f"Hemos identificado **{len(vacantes_list)} vacantes** que coinciden con tu búsqueda de **'{prompt.prompt}'**:{nota_atr}\n\n"
                 f"{resumen_bullets}\n\n"
                 f"💡 *Selecciona cualquier vacante en la lista para ver la ubicación en el mapa, cálculo de distancia, sueldo y aplicar.*"
             )
@@ -219,6 +271,7 @@ async def obtener_prompt_usuario(prompt: user_prompt):
                 'modo_ia': decision.get("modo") or "especifica",
                 'rama_ia': decision.get("rama") or "especifica_directa",
                 'cvs_usados': meta_ia.get("cvs_usados") or [],
+                'atributos_ia': decision.get("atributos") or {},
             }
         }
     except Exception as e:

@@ -32,6 +32,12 @@ if BASE_DIR not in sys.path:
 
 import Prueba_registrar_usuario as pru  # noqa: E402
 import correos_pruebas as cp  # noqa: E402
+from deepseek_client import (  # noqa: E402
+    DEFAULT_DEEPSEEK_MODEL,
+    DeepSeekAPIError,
+    deepseek_json_sync,
+    resolver_modelo_deepseek,
+)
 
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
 APP_FRONTEND_URL = os.getenv("APP_FRONTEND_URL", "http://localhost:5173")
@@ -41,14 +47,46 @@ CHIRIPAS_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_ch
 COMPUTRABAJO_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_computrabajo.json")
 ALDABA_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_aldaba.json")
 TUEMPLEORD_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_tuempleord.json")
-CATALOGOS_VACANTES_DEFAULT = (
-    DEFAULT_VACANTES_JSON,
-    EMPLEATEYA_VACANTES_JSON,
-    CHIRIPAS_VACANTES_JSON,
-    COMPUTRABAJO_VACANTES_JSON,
-    ALDABA_VACANTES_JSON,
-    TUEMPLEORD_VACANTES_JSON,
-)
+EMPLEOSNET_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_empleosnet.json")
+ENLACELABORAL_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_enlaceaboral.json")
+TOPTRABAJOS_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_toptrabajos.json")
+CURRICULUMDO_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_curriculumdo.json")
+REMOTEJOBIFY_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_remotejobify.json")
+WEREMOTO_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_weremoto.json")
+REMOTOS_API_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_remotos_api.json")
+REMOTEJOBSLAT_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_remotejobslat.json")
+AWORKADO_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_aworkado.json")
+KICKSTART_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_kickstartremote.json")
+WELLFOUND_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_wellfound.json")
+ASHBY_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_ashby.json")
+LOSCLASIFICADOS_VACANTES_JSON = os.path.join(BASE_DIR, "backend", "Scrap", "vacantes_losclasificadosrd.json")
+_CATALOGOS_POR_PLATAFORMA = {
+    "trabajosdiarios": DEFAULT_VACANTES_JSON,
+    "empleateya": EMPLEATEYA_VACANTES_JSON,
+    "chiripas": CHIRIPAS_VACANTES_JSON,
+    "computrabajo": COMPUTRABAJO_VACANTES_JSON,
+    "aldaba": ALDABA_VACANTES_JSON,
+    "tuempleord": TUEMPLEORD_VACANTES_JSON,
+    "empleosnet": EMPLEOSNET_VACANTES_JSON,
+    "enlacelaboral": ENLACELABORAL_VACANTES_JSON,
+    "toptrabajos": TOPTRABAJOS_VACANTES_JSON,
+    "curriculumdo": CURRICULUMDO_VACANTES_JSON,
+    "remotejobify": REMOTEJOBIFY_VACANTES_JSON,
+    "weremoto": WEREMOTO_VACANTES_JSON,
+    "remotos_api": REMOTOS_API_VACANTES_JSON,
+    "remotejobslat": REMOTEJOBSLAT_VACANTES_JSON,
+    "aworkado": AWORKADO_VACANTES_JSON,
+    "kickstartremote": KICKSTART_VACANTES_JSON,
+    "wellfound": WELLFOUND_VACANTES_JSON,
+    "ashby": ASHBY_VACANTES_JSON,
+    "losclasificadosrd": LOSCLASIFICADOS_VACANTES_JSON,
+}
+CATALOGOS_VACANTES_DEFAULT = tuple(_CATALOGOS_POR_PLATAFORMA.values())
+_PORTALES_DIRECTOS_NUEVOS = frozenset({
+    "empleosnet", "enlacelaboral", "toptrabajos", "curriculumdo",
+    "breezy", "teamtailor", "remotejobify", "weremoto", "remotos_api",
+    "remotejobslat", "aworkado", "kickstartremote", "wellfound", "losclasificadosrd",
+})
 TRABAJOSDIARIOS_BASE = pru.TRABAJOSDIARIOS_BASE
 EMPLEATEYA_BASE = "https://empleateya.mt.gob.do"
 CHIRIPAS_BASE = "https://chiripas.com"
@@ -79,15 +117,53 @@ def _es_campo_salario(campo: Dict[str, Any]) -> bool:
 
 
 def formatear_cv_para_ia(cv: Dict[str, Any]) -> str:
-    """Serializa el currículum de MongoDB a texto compacto para el LLM."""
+    """Serializa el currículum y detalles específicos del candidato a texto compacto para el LLM."""
     lineas = [
         f"Nombre completo: {cv.get('nombre_completo') or ''}",
         f"Correo: {cv.get('email') or ''}",
         f"Teléfono: {cv.get('telefono') or ''}",
         f"Ubicación: {cv.get('ubicacion') or ''}",
         f"Título profesional: {cv.get('titulo_profesional') or ''}",
-        f"Resumen: {cv.get('resumen') or ''}",
     ]
+    idiomas = cv.get("idiomas") or []
+    if idiomas:
+        lineas.append("Idiomas: " + json.dumps(idiomas, ensure_ascii=False))
+
+    campos_extra = (
+        ("anios_experiencia", "Años de experiencia declarados"),
+        ("salario_minimo", "Pretensión / salario mínimo"),
+        ("disponibilidad_inicio", "Disponibilidad de inicio"),
+        ("horario_disponible", "Horario disponible"),
+        ("jornada_trabajo", "Jornada preferida"),
+        ("nivel_academico", "Nivel académico"),
+        ("licencia_conducir", "Licencia de conducir"),
+        ("vehiculo_propio", "Vehículo propio"),
+        ("puede_viajar_interior", "Disponibilidad viajar interior"),
+        ("puede_viajar_extranjero", "Disponibilidad viajar extranjero"),
+        ("nacionalidad", "Nacionalidad"),
+        ("fecha_nacimiento", "Fecha de nacimiento"),
+        ("genero", "Género"),
+        ("cedula", "Documento / Cédula"),
+    )
+    for k, etiqueta in campos_extra:
+        val = cv.get(k)
+        if val is not None and str(val).strip() != "":
+            val_txt = "Sí" if val is True else ("No" if val is False else str(val).strip())
+            lineas.append(f"{etiqueta}: {val_txt}")
+
+    detalles_esp = cv.get("detalles_especificos")
+    if isinstance(detalles_esp, dict):
+        for dk, dv in detalles_esp.items():
+            if dv is not None and str(dv).strip() != "":
+                lineas.append(f"Detalle específico ({dk}): {dv}")
+
+    enlaces = cv.get("enlaces")
+    if isinstance(enlaces, dict) and any(str(v or "").strip() for v in enlaces.values()):
+        pares = [f"{k}: {v}" for k, v in enlaces.items() if str(v or "").strip()]
+        lineas.append("Enlaces: " + " | ".join(pares))
+
+    lineas.append(f"Resumen: {cv.get('resumen') or ''}")
+
     habs = cv.get("habilidades") or []
     if habs:
         lineas.append("Habilidades: " + ", ".join(str(h) for h in habs))
@@ -96,7 +172,10 @@ def formatear_cv_para_ia(cv: Dict[str, Any]) -> str:
     if exps:
         lineas.append("Experiencia laboral:")
         for e in exps:
-            puesto = e.get("puesto") or ""
+            if isinstance(e, str):
+                lineas.append(f"- {e}")
+                continue
+            puesto = e.get("puesto") or e.get("cargo") or ""
             emp = e.get("empresa") or ""
             per = e.get("periodo") or ""
             desc = (e.get("descripcion") or "").replace("\n", " ").strip()
@@ -106,13 +185,26 @@ def formatear_cv_para_ia(cv: Dict[str, Any]) -> str:
     if edus:
         lineas.append("Educación:")
         for ed in edus:
+            if isinstance(ed, str):
+                lineas.append(f"- {ed}")
+                continue
             lineas.append(
                 f"- {ed.get('titulo') or ''} | {ed.get('institucion') or ''} ({ed.get('periodo') or ''})"
             )
 
-    idiomas = cv.get("idiomas") or []
-    if idiomas:
-        lineas.append("Idiomas: " + json.dumps(idiomas, ensure_ascii=False))
+    certs = cv.get("certificaciones") or []
+    if certs:
+        lineas.append("Certificaciones: " + ", ".join(
+            (c.get("nombre") or c.get("titulo") or str(c)) if isinstance(c, dict) else str(c)
+            for c in certs
+        ))
+
+    proys = cv.get("proyectos") or []
+    if proys:
+        lineas.append("Proyectos: " + "; ".join(
+            (f"{p.get('nombre') or ''}: {p.get('descripcion') or ''}").strip(": ") if isinstance(p, dict) else str(p)
+            for p in proys[:4]
+        ))
 
     return "\n".join(lineas)
 
@@ -135,28 +227,50 @@ def _extraer_json_llm(texto: str) -> Dict[str, Any]:
     return {}
 
 
-def llamar_ollama_json(prompt_sistema: str, prompt_usuario: str, timeout: float = 45.0) -> Dict[str, Any]:
-    """Consulta el modelo local de Ollama forzando respuesta JSON sin bloqueos de razonamiento."""
-    modelo = cp._seleccionar_modelo_ollama(OLLAMA_URL)
-    payload = {
-        "model": modelo,
-        "messages": [
-            {"role": "system", "content": prompt_sistema},
-            {"role": "user", "content": prompt_usuario},
-        ],
-        "stream": False,
-        "think": False,
-        "format": "json",
-        "options": {"temperature": 0.1},
-    }
-    resp = httpx.post(f"{OLLAMA_URL.rstrip('/')}/api/chat", json=payload, timeout=timeout)
-    resp.raise_for_status()
-    data = resp.json()
-    contenido = ((data.get("message") or {}).get("content") or "").strip()
-    parsed = _extraer_json_llm(contenido)
-    if isinstance(parsed, dict):
-        parsed["_modelo_usado"] = modelo
-    return parsed
+def llamar_deepseek_json(
+    prompt_sistema: str,
+    prompt_usuario: str,
+    timeout: float = 45.0,
+    modelo_preferido: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Consulta DeepSeek Flash forzando JSON estructurado para postulación automática."""
+    modelo = resolver_modelo_deepseek(modelo_preferido)
+    try:
+        parsed = deepseek_json_sync(
+            prompt_sistema,
+            prompt_usuario,
+            model=modelo,
+            timeout=timeout,
+            temperature=0.1,
+        )
+        if isinstance(parsed, dict) and parsed:
+            parsed.setdefault("_modelo_usado", modelo)
+            return parsed
+        return {}
+    except DeepSeekAPIError as exc:
+        print(f"⚠ [DEEPSEEK] {exc}")
+        return {}
+    except Exception as exc:
+        print(f"⚠ [DEEPSEEK] Error consultando API: {exc}")
+        return {}
+
+
+# Alias de compatibilidad para automatizaciones de portales que importan llamar_ollama_json / consultar_ollama_json
+llamar_ollama_json = llamar_deepseek_json
+
+
+def consultar_ollama_json(
+    prompt_usuario: str,
+    timeout: float = 45.0,
+    modelo_preferido: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Wrapper compatible de un argumento que delega en DeepSeek Flash (`deepseek-flash`)."""
+    return llamar_deepseek_json(
+        "Eres un asistente de postulación laboral preciso. Responde ÚNICAMENTE JSON válido.",
+        prompt_usuario,
+        timeout=timeout,
+        modelo_preferido=modelo_preferido,
+    )
 
 
 async def exportar_cv_principal_app_pdf(
@@ -186,7 +300,7 @@ async def exportar_cv_principal_app_pdf(
     }
 
     # 1) Intentar renderizar desde la app en ejecución solo para usuario default (evitar mezclar sesiones)
-    if (usuario_id or "default_user") == "default_user":
+    if (usuario_id or "default_user") == "default_user" and not cv.get("_usar_plantilla_local"):
         app_page = await context.new_page()
         try:
             await app_page.goto(APP_FRONTEND_URL, wait_until="domcontentloaded", timeout=8000)
@@ -435,6 +549,8 @@ def generar_respuestas_ia_campos(
     cv: Dict[str, Any],
     contexto_vacante: Dict[str, Any],
     solo_vacios: bool = False,
+    incluir_salario: bool = False,
+    modelo_preferido: Optional[str] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """
     Envía la lista de campos extra y el currículum real de MongoDB a Ollama para
@@ -444,7 +560,7 @@ def generar_respuestas_ia_campos(
     for c in campos:
         if c["type"] == "file":
             continue
-        if _es_campo_salario(c):
+        if _es_campo_salario(c) and not incluir_salario:
             continue
         if solo_vacios and c["type"] not in ("checkbox",) and str(c.get("value") or "").strip():
             continue
@@ -464,14 +580,15 @@ def generar_respuestas_ia_campos(
 
     sys_prompt = (
         "Eres un asistente experto en postulación laboral que responde campos de formularios de empleo "
-        "en español de forma breve, honesta y estrictamente basada en el CV proporcionado.\n"
+        "en español de forma breve, honesta y estrictamente basada en el CV y detalles específicos proporcionados.\n"
         "Reglas obligatorias:\n"
         "1. Responde ÚNICAMENTE JSON válido con la estructura: "
         "{\"respuestas\": [{\"fid\": \"...\", \"valor\": \"...\", \"razon\": \"...\"}]}.\n"
-        "2. Nunca inventes empresas, títulos académicos ni certificaciones inexistentes.\n"
+        "2. Nunca inventes empresas, títulos académicos, maestrías ni certificaciones inexistentes; si el CV no posee un requisito pedido en radio/select, responde honestamente 'no' o la opción negativa.\n"
         "3. Para campos `select` o `radio`, elige SIEMPRE el `value` exacto de una de las `options`.\n"
-        "4. Para `checkbox` de confirmación/veracidad/términos, usa `true`.\n"
-        "5. Para campos numéricos (ej. años de experiencia), devuelve solo el número."
+        "4. Para `checkbox` de confirmación/veracidad/términos/privacidad, usa `true`.\n"
+        "5. Para campos numéricos (ej. años de experiencia o salario), devuelve solo el número.\n"
+        "6. Prioriza exactamente los campos 'Idiomas', 'Disponibilidad', 'Licencia', 'Ubicación', 'Enlaces' y 'Detalle específico (...)' sobre cualquier suposición (por ejemplo, si Idiomas indica B2, elige la opción 'intermedio_b2' y nunca 'basico')."
     )
     user_prompt = json.dumps(
         {
@@ -487,7 +604,7 @@ def generar_respuestas_ia_campos(
         ensure_ascii=False,
     )
 
-    data = llamar_ollama_json(sys_prompt, user_prompt)
+    data = llamar_ollama_json(sys_prompt, user_prompt, modelo_preferido=modelo_preferido)
     mapa: Dict[str, Dict[str, Any]] = {}
     for item in data.get("respuestas") or []:
         fid = item.get("fid")
@@ -506,6 +623,7 @@ async def rellenar_campos_playwright(
     respuestas_ia: Dict[str, Dict[str, Any]],
     pdf_cv_path: Optional[str] = None,
     solo_vacios: bool = False,
+    incluir_salario: bool = False,
 ) -> List[Dict[str, Any]]:
     """Aplica las respuestas generadas por la IA en cada control DOM mediante Playwright."""
     registro: List[Dict[str, Any]] = []
@@ -513,7 +631,7 @@ async def rellenar_campos_playwright(
         fid = c["fid"]
         tipo = c["type"]
 
-        if _es_campo_salario(c):
+        if _es_campo_salario(c) and not incluir_salario:
             continue
 
         if tipo == "file":
@@ -543,11 +661,20 @@ async def rellenar_campos_playwright(
             if tipo == "radio":
                 opts = c.get("options") or []
                 objetivo_idx = 0
+                encontrado_radio = False
                 val_str = str(val or "").strip().lower()
                 for idx, o in enumerate(opts):
                     if val_str in (str(o.get("value") or "").lower(), str(o.get("text") or "").lower()):
                         objetivo_idx = idx
+                        encontrado_radio = True
                         break
+                if not encontrado_radio and val_str:
+                    for idx, o in enumerate(opts):
+                        if val_str in str(o.get("text") or "").lower() or str(o.get("value") or "").lower() in val_str:
+                            objetivo_idx = idx
+                            break
+                if opts and 0 <= objetivo_idx < len(opts):
+                    val = opts[objetivo_idx].get("value")
                 loc = page.locator(f"[data-ai-fid='{fid}__{objetivo_idx}']").first
                 await loc.check(force=True)
                 ok = True
@@ -764,6 +891,8 @@ async def asegurar_sesion_trabajosdiarios(
         usuario_id=uid,
         usuario_doc=usuario_doc,
         base_url=base_url,
+        context_externo=context,
+        page_externa=page,
     )
     if reporte is not None:
         reporte["estado_cuenta_plataforma"] = {
@@ -868,43 +997,68 @@ def detectar_plataforma_vacante(
     ruta_json: Optional[str] = None,
     plataforma: Optional[str] = None,
 ) -> str:
-    """Identifica el slug canónico (`empleateya`, `chiripas`, `computrabajo`, `aldaba`, `tuempleord` o `trabajosdiarios`)."""
+    """Identifica el slug canónico del portal objetivo (RD y remotos soportados)."""
     plat = (plataforma or "").strip().lower()
-    if plat in ("empleateya", "rdtrabaja", "mt.gob.do"):
-        return "empleateya"
-    if "chiripas" in plat:
-        return "chiripas"
-    if "computrabajo" in plat:
-        return "computrabajo"
-    if "aldaba" in plat:
-        return "aldaba"
-    if "tuempleord" in plat or "tu empleo" in plat:
-        return "tuempleord"
-    if plat == "trabajosdiarios":
-        return "trabajosdiarios"
+    alias_directos = (
+        (("empleateya", "rdtrabaja", "mt.gob.do", "empléate"), "empleateya"),
+        (("chiripas",), "chiripas"),
+        (("computrabajo",), "computrabajo"),
+        (("aldaba",), "aldaba"),
+        (("tuempleord", "tu empleo"), "tuempleord"),
+        (("empleosnet", "empleos.net"), "empleosnet"),
+        (("enlacelaboral", "enlace laboral", "enlacelaboralrd"), "enlacelaboral"),
+        (("toptrabajos",), "toptrabajos"),
+        (("curriculumdo", "curriculum.do"), "curriculumdo"),
+        (("breezy",), "breezy"),
+        (("teamtailor",), "teamtailor"),
+        (("remotejobify",), "remotejobify"),
+        (("weremoto",), "weremoto"),
+        (("remotejobslat", "remotejobs.lat"), "remotejobslat"),
+        (("aworkado",), "aworkado"),
+        (("kickstart",), "kickstartremote"),
+        (("wellfound",), "wellfound"),
+        (("ashby",), "ashby"),
+        (("losclasificadosrd", "los clasificados"), "losclasificadosrd"),
+        (("trabajosdiarios",), "trabajosdiarios"),
+    )
+    for kws, slug in alias_directos:
+        if any(k in plat for k in kws):
+            return slug
+
     url_low = str(url_vacante or "").strip().lower()
-    if "empleateya.mt.gob.do" in url_low or "#/empleo/" in url_low or "mt.gob.do" in url_low:
-        return "empleateya"
-    if "chiripas.com" in url_low:
-        return "chiripas"
-    if "computrabajo.com" in url_low:
-        return "computrabajo"
-    if "aldaba.com" in url_low:
-        return "aldaba"
-    if "tuempleord.do" in url_low:
-        return "tuempleord"
-    if "trabajosdiarios.com" in url_low:
-        return "trabajosdiarios"
-    if ruta_json and "empleateya" in os.path.basename(ruta_json).lower():
-        return "empleateya"
-    if ruta_json and "chiripas" in os.path.basename(ruta_json).lower():
-        return "chiripas"
-    if ruta_json and "computrabajo" in os.path.basename(ruta_json).lower():
-        return "computrabajo"
-    if ruta_json and "aldaba" in os.path.basename(ruta_json).lower():
-        return "aldaba"
-    if ruta_json and "tuempleord" in os.path.basename(ruta_json).lower():
-        return "tuempleord"
+    reglas_url = (
+        (("empleateya.mt.gob.do", "#/empleo/", "mt.gob.do"), "empleateya"),
+        (("chiripas.com",), "chiripas"),
+        (("computrabajo.com",), "computrabajo"),
+        (("aldaba.com",), "aldaba"),
+        (("tuempleord.do",), "tuempleord"),
+        (("empleos.net",), "empleosnet"),
+        (("enlacelaboralrd.com",), "enlacelaboral"),
+        (("toptrabajos.com",), "toptrabajos"),
+        (("curriculum.do",), "curriculumdo"),
+        (("breezy.hr",), "breezy"),
+        (("teamtailor.com",), "teamtailor"),
+        (("remotejobify.app",), "remotejobify"),
+        (("weremoto.com",), "weremoto"),
+        (("remotejobs.lat",), "remotejobslat"),
+        (("aworkado.co",), "aworkado"),
+        (("kickstartremote.com",), "kickstartremote"),
+        (("wellfound.com",), "wellfound"),
+        (("ashbyhq.com",), "ashby"),
+        (("losclasificadosrd.com",), "losclasificadosrd"),
+        (("trabajosdiarios.com",), "trabajosdiarios"),
+    )
+    for kws, slug in reglas_url:
+        if any(k in url_low for k in kws):
+            return slug
+
+    if ruta_json:
+        bn = os.path.basename(ruta_json).lower()
+        if "enlaceaboral" in bn:
+            return "enlacelaboral"
+        for slug in _CATALOGOS_POR_PLATAFORMA:
+            if slug in bn:
+                return slug
     return "trabajosdiarios"
 
 
@@ -1058,45 +1212,24 @@ def resolver_vacante_desde_json(
         )
 
     url_low = str(url_vacante or "").strip().lower()
-    if url_low.startswith(("http://", "https://")) and not (
-        "trabajosdiarios.com" in url_low
-        or "empleateya" in url_low
-        or "mt.gob.do" in url_low
-        or "chiripas.com" in url_low
-        or "computrabajo.com" in url_low
-        or "aldaba.com" in url_low
-        or "tuempleord.do" in url_low
-    ):
+    dominios_cat = (
+        "trabajosdiarios.com", "empleateya", "mt.gob.do", "chiripas.com",
+        "computrabajo.com", "aldaba.com", "tuempleord.do", "empleos.net",
+        "enlacelaboralrd.com", "toptrabajos.com", "curriculum.do",
+        "remotejobify.app", "weremoto.com", "remotejobs.lat", "aworkado.co",
+        "kickstartremote.com", "wellfound.com", "losclasificadosrd.com",
+        "breezy.hr", "teamtailor.com",
+    )
+    if url_low.startswith(("http://", "https://")) and not any(d in url_low for d in dominios_cat):
         return None
 
     plat_hint = detectar_plataforma_vacante(url_vacante=url_vacante, plataforma=plataforma)
-    tiene_hint_url = (
-        plat_hint in ("empleateya", "chiripas", "computrabajo", "aldaba", "tuempleord")
-        or "trabajosdiarios.com" in url_low
-        or bool((plataforma or "").strip())
-    )
-    if tiene_hint_url:
-        if plat_hint == "empleateya":
-            rutas = [EMPLEATEYA_VACANTES_JSON]
-        elif plat_hint == "chiripas":
-            rutas = [CHIRIPAS_VACANTES_JSON]
-        elif plat_hint == "computrabajo":
-            rutas = [COMPUTRABAJO_VACANTES_JSON]
-        elif plat_hint == "aldaba":
-            rutas = [ALDABA_VACANTES_JSON]
-        elif plat_hint == "tuempleord":
-            rutas = [TUEMPLEORD_VACANTES_JSON]
-        else:
-            rutas = [DEFAULT_VACANTES_JSON]
+    if plat_hint in _CATALOGOS_POR_PLATAFORMA and (plat_hint != "trabajosdiarios" or "trabajosdiarios.com" in url_low or bool((plataforma or "").strip())):
+        rutas = [_CATALOGOS_POR_PLATAFORMA[plat_hint]]
+    elif plat_hint in ("breezy", "teamtailor"):
+        rutas = [REMOTEJOBIFY_VACANTES_JSON, REMOTOS_API_VACANTES_JSON, AWORKADO_VACANTES_JSON, KICKSTART_VACANTES_JSON]
     else:
-        rutas = [
-            DEFAULT_VACANTES_JSON,
-            EMPLEATEYA_VACANTES_JSON,
-            CHIRIPAS_VACANTES_JSON,
-            COMPUTRABAJO_VACANTES_JSON,
-            ALDABA_VACANTES_JSON,
-            TUEMPLEORD_VACANTES_JSON,
-        ]
+        rutas = list(CATALOGOS_VACANTES_DEFAULT)
 
     for r in rutas:
         match = _resolver_en_catalogo_unico(
@@ -1997,7 +2130,7 @@ async def ejecutar_aplicacion_vacantes(
         plataforma=None if plataforma in (None, "", "auto") else plataforma,
     )
     if plat_resuelta == "trabajosdiarios" and solicitada_explicita and not (url_vacante or "").strip() and not (plataforma in ("trabajosdiarios",)):
-        # Comprobar si la vacante solicitada por ID/puesto pertenece a Empléate Ya o Chiripas cuando no llegó URL
+        # Comprobar si la vacante solicitada por ID/puesto pertenece a otro portal cuando no llegó URL
         m_td_probe = resolver_vacante_desde_json(
             ruta_json=DEFAULT_VACANTES_JSON,
             id_oferta=id_oferta,
@@ -2006,51 +2139,18 @@ async def ejecutar_aplicacion_vacantes(
             empresa=empresa,
         )
         if not m_td_probe:
-            m_ey_probe = resolver_vacante_desde_json(
-                ruta_json=EMPLEATEYA_VACANTES_JSON,
-                id_oferta=id_oferta,
-                url_vacante=url_vacante,
-                puesto=puesto,
-                empresa=empresa,
-            )
-            m_ch_probe = resolver_vacante_desde_json(
-                ruta_json=CHIRIPAS_VACANTES_JSON,
-                id_oferta=id_oferta,
-                url_vacante=url_vacante,
-                puesto=puesto,
-                empresa=empresa,
-            )
-            m_ct_probe = resolver_vacante_desde_json(
-                ruta_json=COMPUTRABAJO_VACANTES_JSON,
-                id_oferta=id_oferta,
-                url_vacante=url_vacante,
-                puesto=puesto,
-                empresa=empresa,
-            )
-            m_al_probe = resolver_vacante_desde_json(
-                ruta_json=ALDABA_VACANTES_JSON,
-                id_oferta=id_oferta,
-                url_vacante=url_vacante,
-                puesto=puesto,
-                empresa=empresa,
-            )
-            m_tu_probe = resolver_vacante_desde_json(
-                ruta_json=TUEMPLEORD_VACANTES_JSON,
-                id_oferta=id_oferta,
-                url_vacante=url_vacante,
-                puesto=puesto,
-                empresa=empresa,
-            )
-            if m_ey_probe:
-                plat_resuelta = "empleateya"
-            elif m_ch_probe:
-                plat_resuelta = "chiripas"
-            elif m_ct_probe:
-                plat_resuelta = "computrabajo"
-            elif m_al_probe:
-                plat_resuelta = "aldaba"
-            elif m_tu_probe:
-                plat_resuelta = "tuempleord"
+            for slug_cand, ruta_cand in _CATALOGOS_POR_PLATAFORMA.items():
+                if slug_cand == "trabajosdiarios" or not os.path.exists(ruta_cand):
+                    continue
+                if resolver_vacante_desde_json(
+                    ruta_json=ruta_cand,
+                    id_oferta=id_oferta,
+                    url_vacante=url_vacante,
+                    puesto=puesto,
+                    empresa=empresa,
+                ):
+                    plat_resuelta = slug_cand
+                    break
 
     nombre_portal = {
         "empleateya": "Empléate Ya",
@@ -2058,6 +2158,21 @@ async def ejecutar_aplicacion_vacantes(
         "computrabajo": "Computrabajo",
         "aldaba": "Aldaba",
         "tuempleord": "Tu Empleo RD",
+        "empleosnet": "Empleos.Net RD",
+        "enlacelaboral": "Enlace Laboral RD",
+        "toptrabajos": "TopTrabajos RD",
+        "curriculumdo": "Curriculum.do",
+        "breezy": "BreezyHR",
+        "teamtailor": "Teamtailor",
+        "remotejobify": "RemoteJobify",
+        "weremoto": "WeRemoto",
+        "remotos_api": "Remotos API",
+        "remotejobslat": "RemoteJobs.lat",
+        "aworkado": "Aworkado",
+        "kickstartremote": "Kickstart Remote",
+        "wellfound": "Wellfound",
+        "ashby": "Ashby",
+        "losclasificadosrd": "Los Clasificados RD",
     }.get(plat_resuelta, "TrabajosDiarios")
     storage_state_path, _ = pru.obtener_paths_plataforma_usuario(uid, plataforma=plat_resuelta)
     cv = pru.cargar_perfil_cv(
@@ -2199,7 +2314,7 @@ async def ejecutar_aplicacion_vacantes(
                 "afinidad_pct": sel_ia.get("afinidad_pct"),
                 "motivo_ia": sel_ia.get("motivo_ia"),
                 "modelo_ia": sel_ia.get("modelo_ia"),
-                "origen": "ollama_elegibles_empleateya",
+                "origen": "deepseek_elegibles_empleateya",
             }
             reporte["vacante_elegida"] = elegida_ey
             reporte["vacantes_encontradas"] = max(
@@ -2732,23 +2847,165 @@ async def ejecutar_aplicacion_vacantes(
         )
         return reporte
 
+    if plat_resuelta in _PORTALES_DIRECTOS_NUEVOS:
+        ruta_new = json_vacantes or _CATALOGOS_POR_PLATAFORMA.get(plat_resuelta)
+        m_new = resolver_vacante_desde_json(
+            ruta_json=ruta_new,
+            id_oferta=id_oferta,
+            url_vacante=url_vacante,
+            puesto=puesto,
+            empresa=empresa,
+            plataforma=plat_resuelta,
+        )
+        puesto_n = (m_new or {}).get("puesto") or puesto or ""
+        empresa_n = (m_new or {}).get("empresa") or empresa or ""
+        desc_n = (m_new or {}).get("descripcion") or (m_new or {}).get("requisitos") or ""
+        if isinstance(desc_n, list):
+            desc_n = "\n".join(str(x) for x in desc_n)
+        if desc_n or puesto_n:
+            cv = pru.cargar_perfil_cv(
+                email_objetivo,
+                usuario_id=uid,
+                usuario_doc=usuario_doc,
+                puesto_objetivo=puesto_n or busqueda,
+                descripcion_objetivo=desc_n,
+                cv_id=cv_id,
+            )
+        url_of_n = (m_new or {}).get("url_oferta") or url_vacante or ""
+        url_post_n = ((m_new or {}).get("detalles") or {}).get("url_postular_portal") or (m_new or {}).get("url_postular") or url_of_n
+        email_cat_n = str((m_new or {}).get("email") or "").strip()
+        id_n = str((m_new or {}).get("id_oferta") or id_oferta or "")
+
+        from ats_directo_automation import detectar_ats_soportado, aplicar_vacante_ats_directo
+
+        ats_url = url_post_n if detectar_ats_soportado(url_post_n) else (url_of_n if detectar_ats_soportado(url_of_n) else "")
+        if ats_url or plat_resuelta in ("breezy", "teamtailor"):
+            target_url = ats_url or url_post_n or url_of_n
+            res_n = await aplicar_vacante_ats_directo(
+                target_url,
+                id_oferta=id_n, puesto=puesto_n, empresa=empresa_n,
+                usuario_id=uid, email=email_objetivo, usuario_doc=usuario_doc,
+                cv_id=cv_id, perfil_cv=cv, enviar=enviar, headless=headless,
+            )
+        elif plat_resuelta == "empleosnet":
+            from empleosnet_automation import aplicar_vacante_empleosnet
+            res_n = await aplicar_vacante_empleosnet(
+                url_of_n or url_post_n,
+                id_oferta=id_n, puesto=puesto_n, empresa=empresa_n,
+                usuario_id=uid, email=email_objetivo, usuario_doc=usuario_doc,
+                cv_id=cv_id, perfil_cv=cv, enviar=enviar, headless=headless,
+            )
+        elif plat_resuelta == "enlacelaboral":
+            from enlacelaboral_automation import aplicar_vacante_enlacelaboral
+            res_n = await aplicar_vacante_enlacelaboral(
+                url_of_n or url_post_n,
+                id_oferta=id_n, puesto=puesto_n, empresa=empresa_n,
+                usuario_id=uid, email=email_objetivo, usuario_doc=usuario_doc,
+                cv_id=cv_id, perfil_cv=cv, enviar=enviar, headless=headless,
+            )
+        elif plat_resuelta == "toptrabajos":
+            from toptrabajos_automation import aplicar_vacante_toptrabajos
+            res_n = await aplicar_vacante_toptrabajos(
+                url_of_n or url_post_n,
+                id_oferta=id_n, puesto=puesto_n, empresa=empresa_n,
+                usuario_id=uid, email=email_objetivo, usuario_doc=usuario_doc,
+                cv_id=cv_id, perfil_cv=cv, enviar=enviar, headless=headless,
+            )
+        else:
+            from correo_directo_automation import aplicar_vacante_correo_directo
+            res_n = await aplicar_vacante_correo_directo(
+                url_of_n or url_post_n,
+                plataforma=plat_resuelta,
+                nombre_portal=nombre_portal,
+                id_oferta=id_n,
+                puesto=puesto_n,
+                empresa=empresa_n,
+                email_catalogo=email_cat_n,
+                descripcion_catalogo=desc_n,
+                usuario_id=uid,
+                email=email_objetivo,
+                usuario_doc=usuario_doc,
+                cv_id=cv_id,
+                perfil_cv=cv,
+                enviar=enviar,
+                headless=headless,
+            )
+
+        elegida_n = res_n.get("vacante_elegida") or {
+            "id": id_n, "puesto": puesto_n, "empresa": empresa_n,
+            "href": url_of_n, "url_oferta": url_of_n, "url_postular": url_post_n,
+        }
+        reporte.update({
+            "vacante_elegida": elegida_n,
+            "capturas": res_n.get("capturas") or [],
+            "pdf_cv_generado": res_n.get("pdf_cv_generado"),
+            "estado_cuenta_plataforma": {
+                k: res_n.get(k) for k in ("registrada", "ya_existia", "cuenta_creada", "correo_validado", "correo_usado", "perfil_plataforma_completo", "reutilizo_estado_guardado", "sesion_activa", "sesion_reutilizada")
+                if k in res_n
+            } or {"registrada": bool(res_n.get("registrada")), "sesion_activa": bool(res_n.get("sesion_activa"))},
+            "resultado_postulacion": res_n.get("resultado_postulacion") or {},
+            "estado": res_n.get("estado") or "fallo_postulacion",
+            "auth_estado": res_n.get("auth_estado") or "",
+            "sesion_ok": bool(res_n.get("sesion_ok")),
+            "modo": res_n.get("modo") or ("postulacion_real" if enviar else "pre_envio"),
+            "detalle": res_n.get("detalle") or "",
+            "errores": res_n.get("errores") or [],
+            "ok": bool(res_n.get("ok")),
+        })
+        if res_n.get("estado") == "perfil_plataforma_pendiente":
+            reporte["faltantes"] = res_n.get("faltantes") or ["numero_documento"]
+            return reporte
+
+        res_post_n = dict(reporte["resultado_postulacion"])
+        res_post_n.setdefault("enviado", bool(enviar and reporte["ok"]))
+        res_post_n.setdefault("no_existe", reporte["estado"] == "cerrada")
+        res_post_n.setdefault("fallo", not reporte["ok"])
+        res_post_n.setdefault("detalle", reporte["detalle"])
+        res_post_n.setdefault("vacante_url", url_of_n or url_post_n)
+        res_post_n.setdefault("titulo", puesto_n)
+        _persistir_resultado_postulacion_bd(
+            uid=uid,
+            elegida=elegida_n,
+            res_post=res_post_n,
+            reporte=reporte,
+            email_objetivo=email_objetivo,
+            nombre_portal=nombre_portal,
+            id_oferta_fallback=id_oferta,
+            url_fallback=url_of_n,
+            puesto_fallback=puesto_n,
+            empresa_fallback=empresa_n,
+            enviar=enviar,
+        )
+        return reporte
+
     pdf_filename = "cv_app_principal.pdf" if uid == "default_user" else f"cv_app_{pru._slug_seguro(uid)}_{os.getpid()}.pdf"
     pdf_cv_path = os.path.join(SCREENSHOTS_DIR, pdf_filename)
     ruta_json = json_vacantes or DEFAULT_VACANTES_JSON
 
-    plat_guardada = ((usuario_doc or {}).get("plataformas_cuentas") or {}).get("trabajosdiarios") or {}
-    cargar_storage_inicial = os.path.exists(storage_state_path) and (
-        uid == "default_user"
-        or (plat_guardada.get("correo_usado") or "").strip().lower() == email_objetivo
+    from sesion_persistente_browser import (
+        abrir_contexto_persistente_plataforma,
+        cerrar_contexto_persistente,
     )
 
-    async with async_playwright() as p:
-        browser = await pru.lanzar_chromium_seguro(p, headless=headless)
-        ctx_kwargs: Dict[str, Any] = {"viewport": {"width": 1280, "height": 900}}
-        if cargar_storage_inicial:
-            ctx_kwargs["storage_state"] = storage_state_path
-        context = await browser.new_context(**ctx_kwargs)
-        page = await context.new_page()
+    plat_guardada = ((usuario_doc or {}).get("plataformas_cuentas") or {}).get("trabajosdiarios") or {}
+    correo_td_bd = (plat_guardada.get("correo_usado") or "").strip().lower()
+    mismo_correo_td = uid == "default_user" or (not correo_td_bd) or correo_td_bd == email_objetivo
+
+    pw_ctx = await async_playwright().start()
+    lock_handle = None
+    context = None
+    if True:
+        context, _, storage_state_path, lock_handle, _ = await abrir_contexto_persistente_plataforma(
+            pw_ctx,
+            usuario_id=uid,
+            plataforma="trabajosdiarios",
+            headless=headless,
+            state_path=storage_state_path,
+            mismo_correo=mismo_correo_td,
+            locale="es-DO",
+            viewport={"width": 1280, "height": 900},
+        )
+        page = context.pages[0] if context.pages else await context.new_page()
 
         try:
             if rapido and os.path.exists(pdf_cv_path):
@@ -2948,7 +3205,11 @@ async def ejecutar_aplicacion_vacantes(
             )
             return reporte
         finally:
-            await browser.close()
+            await cerrar_contexto_persistente(context=context, lock_handle=lock_handle)
+            try:
+                await pw_ctx.stop()
+            except Exception:
+                pass
 
 
 def main():
@@ -2959,7 +3220,7 @@ def main():
     parser.add_argument("--usuario-id", default="default_user", help="ID del usuario autenticado en MongoDB.")
     parser.add_argument("--correo-vacantes", default=None, help="Correo dedicado para vacantes provisto por el usuario.")
     parser.add_argument("--cv-id", default=None, help="ID del currículum específico a usar (o 'automatico').")
-    parser.add_argument("--plataforma", default="auto", choices=["auto", "trabajosdiarios", "empleateya", "chiripas", "computrabajo", "aldaba", "tuempleord"], help="Portal objetivo.")
+    parser.add_argument("--plataforma", default="auto", choices=["auto", "trabajosdiarios", "empleateya", "chiripas", "computrabajo", "aldaba", "tuempleord", "empleosnet", "enlacelaboral", "toptrabajos", "curriculumdo", "breezy", "teamtailor", "remotejobify", "weremoto", "remotos_api", "remotejobslat", "aworkado", "kickstartremote", "wellfound", "losclasificadosrd"], help="Portal objetivo.")
     parser.add_argument("--busqueda", help="Palabra clave para buscar/filtrar vacantes.")
     parser.add_argument("--url-vacante", help="URL directa de una vacante específica.")
     parser.add_argument("--id-oferta", help="ID de oferta en backend/Scrap/vacantes_trabajosdiarios.json o vacantes_empleateya.json.")

@@ -192,6 +192,7 @@ def _seleccionar_cv_para_vacante(
     cvs: List[Dict[str, Any]],
     puesto_objetivo: Optional[str] = None,
     descripcion_objetivo: Optional[str] = None,
+    modelo_preferido: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], str, bool]:
     """
     Si el usuario tiene varios currículums en MongoDB y hay una vacante objetivo,
@@ -227,49 +228,35 @@ def _seleccionar_cv_para_vacante(
             "es_principal": bool(cv.get("principal")),
         })
 
-    # Consultar Ollama local para desempate semántico (con respaldo por puntaje léxico)
+    # Consultar DeepSeek Flash para desempate semántico (con respaldo por puntaje léxico)
     idx_elegido = None
     motivo = ""
     try:
-        import httpx
-        import correos_pruebas as cp
+        from deepseek_client import deepseek_json_sync
 
-        ollama_url = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
-        modelo = cp._seleccionar_modelo_ollama(ollama_url)
         prompt_user = (
             f"Vacante objetivo: {objetivo[:400]}\n"
             f"Currículums del usuario:\n{json.dumps(resumenes, ensure_ascii=False)}\n\n"
             "Elige el currículum más afín al área y formación que pide esta vacante. "
             "Responde SOLO JSON: {\"indice\": <int>, \"afinidad_pct\": <0-100>, \"motivo\": \"...\"}."
         )
-        r = httpx.post(
-            f"{ollama_url}/api/chat",
-            json={
-                "model": modelo,
-                "stream": False,
-                "format": "json",
-                "messages": [
-                    {"role": "system", "content": "Eres un selector de currículums IA. Responde únicamente JSON."},
-                    {"role": "user", "content": prompt_user},
-                ],
-                "options": {"temperature": 0.0, "num_predict": 140},
-            },
+        parsed = deepseek_json_sync(
+            "Eres un selector de currículums IA. Responde únicamente JSON válido.",
+            prompt_user,
+            model=modelo_preferido,
             timeout=15.0,
+            temperature=0.0,
+            max_tokens=160,
         )
-        if r.status_code == 200:
-            raw_txt = ((r.json().get("message") or {}).get("content") or "").strip()
-            m_json = re.search(r"\{[\s\S]*\}", raw_txt)
-            if m_json:
-                parsed = json.loads(m_json.group(0))
-                cand_idx = int(parsed.get("indice", -1))
-                afin = int(parsed.get("afinidad_pct", 0) or 0)
-                if 0 <= cand_idx < len(cvs) and afin >= 45:
-                    # Respaldo anti-alucinación: si otro CV tiene claro match léxico y el elegido no tiene ninguno, usar mejor léxico
-                    max_score = max(scores) if scores else 0
-                    if max_score > 0 and scores[cand_idx] == 0:
-                        cand_idx = scores.index(max_score)
-                    idx_elegido = cand_idx
-                    motivo = str(parsed.get("motivo") or "").strip()
+        if parsed:
+            cand_idx = int(parsed.get("indice", -1))
+            afin = int(parsed.get("afinidad_pct", 0) or 0)
+            if 0 <= cand_idx < len(cvs) and afin >= 45:
+                max_score = max(scores) if scores else 0
+                if max_score > 0 and scores[cand_idx] == 0:
+                    cand_idx = scores.index(max_score)
+                idx_elegido = cand_idx
+                motivo = str(parsed.get("motivo") or "").strip()
     except Exception:
         idx_elegido = None
 
@@ -325,6 +312,15 @@ def cargar_perfil_cv(
         }
     else:
         u = usuario_doc or {}
+        if not u:
+            try:
+                qdrant_dir_u = os.path.join(BASE_DIR, "backend", "Scrap", "Insertar_datos_Qdrant")
+                if os.path.isdir(qdrant_dir_u) and qdrant_dir_u not in sys.path:
+                    sys.path.insert(0, qdrant_dir_u)
+                from usuarios_db import db_obtener_usuario_por_id
+                u = db_obtener_usuario_por_id(uid) or {}
+            except Exception:
+                u = {}
         nombre_usr = (u.get("nombre_usuario") or "").strip()
         nombres_reg = (u.get("nombres") or "").strip()
         apellidos_reg = (u.get("apellidos") or "").strip()
@@ -414,14 +410,21 @@ def cargar_perfil_cv(
             perfil["cv_alternativo_seleccionado"] = bool(cv_alternativo)
             perfil["cv_motivo_ia"] = cv_motivo_ia
 
-            nombre_comp = (datos.get("nombreCompleto") or "").strip()
+            nombre_comp = re.sub(r"\s+", " ", (datos.get("nombreCompleto") or "")).strip()
             if nombre_comp:
                 full, nom, ape = _dividir_nombre_completo(nombre_comp, email)
-                perfil["nombre_completo"] = full
-                if not ((usuario_doc or {}).get("nombres") or "").strip():
-                    perfil["nombres"] = nom
-                if not ((usuario_doc or {}).get("apellidos") or "").strip():
-                    perfil["apellidos"] = ape
+                base_full = re.sub(r"\s+", " ", (perfil.get("nombre_completo") or "")).strip()
+                partes_cv = [p for p in full.split() if p]
+                partes_base = [p for p in base_full.split() if p]
+                # Conservar el nombre completo real de la cuenta si el CV solo guardó el primer nombre (ej. "Alfred")
+                if len(partes_base) >= 2 and len(partes_cv) < 2:
+                    pass
+                else:
+                    perfil["nombre_completo"] = full
+                    if not ((usuario_doc or u).get("nombres") or "").strip():
+                        perfil["nombres"] = nom
+                    if not ((usuario_doc or u).get("apellidos") or "").strip():
+                        perfil["apellidos"] = ape
 
             perfil["telefono"] = datos.get("telefono") or perfil["telefono"]
             perfil["ubicacion"] = datos.get("ubicacion") or perfil["ubicacion"]
@@ -756,7 +759,10 @@ async def _capturar(page, nombre_archivo: str, reporte: Dict[str, Any]) -> str:
 
 async def _guardar_storage_state(context, storage_state_path: str):
     os.makedirs(os.path.dirname(os.path.abspath(storage_state_path)), exist_ok=True)
-    await context.storage_state(path=storage_state_path)
+    try:
+        await context.storage_state(path=storage_state_path, indexed_db=True, credentials=True)
+    except TypeError:
+        await context.storage_state(path=storage_state_path)
     try:
         os.chmod(storage_state_path, 0o600)
     except Exception:
@@ -1124,10 +1130,8 @@ def _sugerir_ubicacion_y_categorias_portal(
 
     if not (dept_por_usuario and ciudad_usr and cat_ids_usuario):
         try:
-            import httpx
-            import correos_pruebas as cp
-            ollama_url = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
-            modelo = cp._seleccionar_modelo_ollama(ollama_url)
+            from deepseek_client import deepseek_json_sync
+
             prompt = {
                 "ubicacion_usuario": ubic_combinada,
                 "titulo_cv": perfil.get("titulo_profesional") or "",
@@ -1135,31 +1139,16 @@ def _sugerir_ubicacion_y_categorias_portal(
                 "provincias": [{"id": o["v"], "nombre": o["t"]} for o in opciones_dept if o.get("v")],
                 "categorias": [{"id": c["value"], "nombre": c["label"]} for c in categorias_disp],
             }
-            resp = httpx.post(
-                f"{ollama_url}/api/chat",
-                json={
-                    "model": modelo,
-                    "messages": [
-                        {
-                            "role": "system",
-                            "content": (
-                                "Eres un asistente que completa perfiles de candidatos en República Dominicana. "
-                                "Elige la provincia exacta ('departamento_id'), la ciudad ('ciudad') y 1 o 2 categorías ('categoria_ids') "
-                                "más acordes al CV usando ÚNICAMENTE los IDs listados. "
-                                "Responde SOLO JSON: {\"departamento_id\": \"...\", \"ciudad\": \"...\", \"categoria_ids\": [\"...\"]}."
-                            ),
-                        },
-                        {"role": "user", "content": json.dumps(prompt, ensure_ascii=False)},
-                    ],
-                    "stream": False,
-                    "think": False,
-                    "format": "json",
-                },
+            parsed = deepseek_json_sync(
+                "Eres un asistente que completa perfiles de candidatos en República Dominicana. "
+                "Elige la provincia exacta ('departamento_id'), la ciudad ('ciudad') y 1 o 2 categorías ('categoria_ids') "
+                "más acordes al CV usando ÚNICAMENTE los IDs listados. "
+                "Responde SOLO JSON: {\"departamento_id\": \"...\", \"ciudad\": \"...\", \"categoria_ids\": [\"...\"]}.",
+                json.dumps(prompt, ensure_ascii=False),
                 timeout=20.0,
+                temperature=0.1,
             )
-            if resp.status_code == 200:
-                raw = (resp.json().get("message") or {}).get("content") or "{}"
-                parsed = json.loads(raw)
+            if parsed:
                 valid_depts = {o["v"] for o in opciones_dept if o.get("v")}
                 if not dept_por_usuario and str(parsed.get("departamento_id") or "") in valid_depts:
                     dept_elegido = str(parsed["departamento_id"])
@@ -1445,6 +1434,8 @@ async def registrar_o_autenticar_usuario(
     base_url: str = TRABAJOSDIARIOS_BASE,
     plataforma: str = "trabajosdiarios",
     solo_validar_formulario: bool = False,
+    context_externo: Any = None,
+    page_externa: Any = None,
 ) -> Dict[str, Any]:
     """
     Verifica primero si `correo_vacantes` ya tiene cuenta en la plataforma (vía estado guardado en MongoDB,
@@ -1583,13 +1574,33 @@ async def registrar_o_autenticar_usuario(
         "already been taken",
     )
 
-    async with async_playwright() as p:
-        browser = await lanzar_chromium_seguro(p, headless=headless)
-        ctx_kwargs: Dict[str, Any] = {"locale": "es-DO", "viewport": {"width": 1280, "height": 900}}
-        if os.path.isfile(state_path_final):
-            ctx_kwargs["storage_state"] = state_path_final
-        context = await browser.new_context(**ctx_kwargs)
-        page = await context.new_page()
+    from sesion_persistente_browser import (
+        abrir_contexto_persistente_plataforma,
+        cerrar_contexto_persistente,
+    )
+
+    mismo_correo_td = (not correo_guardado_td) or (correo_guardado_td == email_objetivo)
+    pw_ctx = None
+    lock_handle = None
+    context = context_externo
+    page = page_externa
+
+    if True:
+        if context is None:
+            pw_ctx = await async_playwright().start()
+            context, _, state_path_final, lock_handle, perfil_existia_td = await abrir_contexto_persistente_plataforma(
+                pw_ctx,
+                usuario_id=uid,
+                plataforma="trabajosdiarios",
+                headless=headless,
+                state_path=state_path_final,
+                mismo_correo=mismo_correo_td,
+                locale="es-DO",
+                viewport={"width": 1280, "height": 900},
+            )
+            page = context.pages[0] if context.pages else await context.new_page()
+        elif page is None:
+            page = context.pages[0] if context.pages else await context.new_page()
 
         try:
             # 1. Si hay sesión guardada (o cuenta ya registrada en MongoDB), comprobar primero si sigue activa
@@ -1961,8 +1972,13 @@ async def registrar_o_autenticar_usuario(
             return reporte
 
         finally:
-            await context.close()
-            await browser.close()
+            if context_externo is None:
+                await cerrar_contexto_persistente(context=context, lock_handle=lock_handle)
+                if pw_ctx is not None:
+                    try:
+                        await pw_ctx.stop()
+                    except Exception:
+                        pass
 
 
 def main():

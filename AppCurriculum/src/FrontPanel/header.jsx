@@ -196,6 +196,37 @@ export default function Header({ currentPath = "/", onNavigate = null }) {
           onSelectSection={handleToggleSection}
           isAuthenticated={estaAutenticado}
         />
+        <span
+          role="button"
+          tabIndex={0}
+          className={`Nav-Section-Item Nav-Section-Pruebas-IA ${currentPath === "/pruebas-ia" ? "active" : ""}`}
+          style={{ fontSize: "15px", cursor: "pointer" }}
+          onClick={() => {
+            setActiveSection(null);
+            setMobileMenuOpen(false);
+            if (onNavigate) {
+              onNavigate("/pruebas-ia");
+            } else {
+              window.history.pushState({}, "", "/pruebas-ia");
+              window.dispatchEvent(new PopStateEvent("popstate"));
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              setActiveSection(null);
+              setMobileMenuOpen(false);
+              if (onNavigate) {
+                onNavigate("/pruebas-ia");
+              } else {
+                window.history.pushState({}, "", "/pruebas-ia");
+                window.dispatchEvent(new PopStateEvent("popstate"));
+              }
+            }
+          }}
+        >
+          Pruebas IA
+        </span>
         <div id="Modo_claro_oscuro">
           {estaAutenticado ? (
             <>
@@ -283,6 +314,36 @@ export default function Header({ currentPath = "/", onNavigate = null }) {
             onSelectSection={handleToggleSection}
             isAuthenticated={estaAutenticado}
           />
+          <span
+            role="button"
+            tabIndex={0}
+            className={`Nav-Section-Item ${currentPath === "/pruebas-ia" ? "active" : ""}`}
+            onClick={() => {
+              setActiveSection(null);
+              setMobileMenuOpen(false);
+              if (onNavigate) {
+                onNavigate("/pruebas-ia");
+              } else {
+                window.history.pushState({}, "", "/pruebas-ia");
+                window.dispatchEvent(new PopStateEvent("popstate"));
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setActiveSection(null);
+                setMobileMenuOpen(false);
+                if (onNavigate) {
+                  onNavigate("/pruebas-ia");
+                } else {
+                  window.history.pushState({}, "", "/pruebas-ia");
+                  window.dispatchEvent(new PopStateEvent("popstate"));
+                }
+              }
+            }}
+          >
+            Pruebas IA
+          </span>
           <div className="Header-Mobile-Account">
             {estaAutenticado ? (
               <>

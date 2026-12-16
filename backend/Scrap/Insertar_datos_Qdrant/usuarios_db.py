@@ -356,6 +356,12 @@ PORTALES_NOMBRES = {
     "linkedin": "LinkedIn",
     "aldaba": "Aldaba",
     "tuempleord": "TuEmpleoRD",
+    "empleosnet": "Empleos.Net RD",
+    "enlacelaboral": "Enlace Laboral RD",
+    "toptrabajos": "TopTrabajos RD",
+    "curriculumdo": "Curriculum.do",
+    "breezy": "BreezyHR",
+    "teamtailor": "Teamtailor",
 }
 
 

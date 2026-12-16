@@ -28,12 +28,22 @@ import httpx
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 
+import sys
+_CH_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+_CH_QDRANT_DIR = os.path.join(_CH_BASE_DIR, "backend", "Scrap", "Insertar_datos_Qdrant")
+for _p in (_CH_BASE_DIR, _CH_QDRANT_DIR):
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import Prueba_registrar_usuario as pru
 
 try:
-    from backend.Scrap.Insertar_datos_Qdrant.usuarios_db import db_obtener_usuario_por_id
+    from usuarios_db import db_obtener_usuario_por_id
 except Exception:
-    db_obtener_usuario_por_id = None
+    try:
+        from backend.Scrap.Insertar_datos_Qdrant.usuarios_db import db_obtener_usuario_por_id
+    except Exception:
+        db_obtener_usuario_por_id = None
 
 
 CHIRIPAS_WEB = "https://chiripas.com"
@@ -783,18 +793,6 @@ def _mapear_perfil_chiripas_ia_local(
     habilidades = _extraer_habilidades_chiripas(perfil)
     presentacion_det = _construir_presentacion_chiripas(perfil, ocupacion_det, habilidades, puesto_objetivo)
 
-    ollama_url = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
-    modelo = os.getenv("OLLAMA_MODEL_FAST") or os.getenv("OLLAMA_MODEL")
-    if not modelo:
-        try:
-            resp_tags = httpx.get(f"{ollama_url}/api/tags", timeout=1.5)
-            models = [m.get("name") for m in (resp_tags.json().get("models") or []) if m.get("name")]
-            modelo = models[0] if models else None
-        except Exception:
-            modelo = None
-    if not modelo:
-        return {"area_1": area1_det, "area_2": area2_det, "ocupacion": ocupacion_det, "presentacion": presentacion_det}
-
     catalogo_txt = ", ".join(f"{k}:{v}" for k, v in CHIRIPAS_AREAS.items() if k != "0")
     prompt = (
         "Devuelve SOLO JSON válido con claves exactas: area_1, area_2, ocupacion, presentacion.\n"
@@ -808,20 +806,16 @@ def _mapear_perfil_chiripas_ia_local(
         f"Vacante objetivo: {puesto_objetivo or 'General'}\n"
     )
     try:
-        r = httpx.post(
-            f"{ollama_url}/api/chat",
-            json={
-                "model": modelo,
-                "messages": [{"role": "user", "content": prompt}],
-                "stream": False,
-                "format": "json",
-                "options": {"temperature": 0.1, "num_predict": 220},
-            },
-            timeout=8.0,
+        from deepseek_client import deepseek_json_sync
+
+        parsed = deepseek_json_sync(
+            "Eres un asistente de perfil laboral para República Dominicana. Responde únicamente JSON válido.",
+            prompt,
+            timeout=12.0,
+            temperature=0.1,
+            max_tokens=260,
         )
-        if r.status_code == 200:
-            raw = ((r.json().get("message") or {}).get("content") or "").strip()
-            parsed = json.loads(raw) if raw.startswith("{") else json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
+        if parsed:
             a1 = str(parsed.get("area_1") or "").strip()
             a2 = str(parsed.get("area_2") or "").strip()
             oc = re.sub(r"\s+", " ", str(parsed.get("ocupacion") or "").strip())
@@ -1047,6 +1041,11 @@ async def _intentar_login_chiripas(
             pass
 
     low = _norm(err_txt)
+    texto_rate = f"{low} {body_low}".strip()
+    if any(k in texto_rate for k in ("demasiados intentos fallidos", "volver a intentarlo en", "el proximo intento sera posible", "espera unos minutos", "bloqueo temporal")):
+        m_wait = re.search(r"(demasiados intentos fallidos[^.\n]*(?:\.[^.\n]*)?)", body_low, flags=re.I)
+        msg_wait = err_txt or (m_wait.group(1).strip().capitalize() if m_wait else "Chiripas aplicó una espera temporal por intentos previos fallidos.")
+        return False, msg_wait, "rate_limit_login"
     if "no_account" in err_codes or any(k in low for k in ("no existe", "no encontramos", "no hay ninguna cuenta", "no esta registrado", "no registrada", "not found")):
         return False, err_txt or "La cuenta no existe en Chiripas.", "cuenta_no_existe"
     if _es_mensaje_verificacion_chiripas(low) or any(k in low for k in ("verifica", "confirm", "activar", "activada", "pendiente")):
@@ -1176,7 +1175,11 @@ async def llenar_formulario_registro_chiripas(
     consent = page.locator("#cvdb_consent")
     if await consent.count() > 0 and not await consent.is_checked():
         await consent.check(force=True)
-    tos = page.locator("#candidate-register-form .tos input[type='checkbox']").first
+    tos = page.locator(
+        "#candidate-register-form .tos input[type='checkbox'], "
+        "#candidate-register-form input.checkbox-custom, "
+        "#candidate-register-form label:has-text('Términos') input[type='checkbox']"
+    ).first
     if await tos.count() > 0 and not await tos.is_checked():
         await tos.check(force=True)
 
@@ -1472,6 +1475,8 @@ async def asegurar_cuenta_y_sesion_chiripas(
     uid = (usuario_id or "default_user").strip() or "default_user"
     if usuario_doc is None and uid != "default_user" and db_obtener_usuario_por_id is not None:
         try:
+            usuario_doc = db_obtener_usuario_por_id(uid, incluir_credenciales_plataforma=True)
+        except TypeError:
             usuario_doc = db_obtener_usuario_por_id(uid)
         except Exception:
             usuario_doc = None
@@ -1676,6 +1681,11 @@ async def asegurar_cuenta_y_sesion_chiripas(
                         nombre_portal="Chiripas",
                     )
                     return reporte
+                elif cod_login == "rate_limit_login":
+                    reporte["estado"] = "cuenta_en_espera_seguridad"
+                    reporte["detalle"] = err_login
+                    reporte["errores"].append(err_login)
+                    return reporte
                 elif cod_login == "credenciales_invalidas":
                     ok_rec, err_rec = await _intentar_recuperar_contrasena_chiripas(
                         page, email_objetivo, password_final, reporte
@@ -1777,6 +1787,10 @@ async def asegurar_cuenta_y_sesion_chiripas(
                         reporte["estado"] = "pendiente_validacion_correo"
                         reporte["detalle"] = msg_val
                         reporte["errores"].append(msg_val)
+                elif cod_login == "rate_limit_login":
+                    reporte["estado"] = "cuenta_en_espera_seguridad"
+                    reporte["detalle"] = err_login
+                    reporte["errores"].append(err_login)
                 elif cod_login == "credenciales_invalidas":
                     ok_rec, err_rec = await _intentar_recuperar_contrasena_chiripas(
                         page, email_objetivo, password_final, reporte
@@ -1951,6 +1965,8 @@ async def aplicar_vacante_chiripas(
     uid = (usuario_id or "default_user").strip() or "default_user"
     if usuario_doc is None and uid != "default_user" and db_obtener_usuario_por_id is not None:
         try:
+            usuario_doc = db_obtener_usuario_por_id(uid, incluir_credenciales_plataforma=True)
+        except TypeError:
             usuario_doc = db_obtener_usuario_por_id(uid)
         except Exception:
             usuario_doc = None

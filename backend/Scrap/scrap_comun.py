@@ -422,6 +422,17 @@ _PAISES_EXCLUSIVOS_TITULO = (
 )
 
 
+_PAISES_SOLO_EU = (
+    "ukraine", "poland", "romania", "bulgaria", "czech", "latvia", "lithuania",
+    "estonia", "serbia", "croatia", "albania", "greece", "spain", "españa",
+    "portugal", "italy", "france", "germany", "austria", "switzerland", "belgium",
+    "netherlands", "sweden", "norway", "finland", "denmark", "ireland",
+    "united kingdom", "uk", "hungary", "slovakia", "slovenia", "bosnia",
+    "montenegro", "moldova", "armenia", "georgia", "turkey", "türkiye",
+    "malta", "kosovo", "luxembourg", "iceland", "cyprus",
+)
+
+
 def es_elegible_para_rd_remoto(
     ubicaciones_texto: str = "",
     applicant_locations: Optional[Iterable[Any]] = None,
@@ -464,11 +475,43 @@ def es_elegible_para_rd_remoto(
 
     # Regiones amplias que cubren explícitamente a República Dominicana / Americas / UTC-4
     locs_low_items = {x.lower() for x in locs_lista}
-    es_global = any(k in locs_blob for k in ("worldwide", "anywhere", "global", "everywhere", "work from anywhere")) or len(locs_lista) >= 20
+    n_eu_o_us = sum(
+        1
+        for x in locs_lista
+        if (
+            x.lower().startswith("remote - ")
+            or "united states" in x.lower()
+            or any(p in x.lower() for p in _PAISES_SOLO_EU)
+        )
+    )
+    locs_solo_us_o_eu = bool(
+        re.search(r"\b(europe|european union|emea|united states|u\.s\.|us only|us-only)\b", f"{ubicaciones_texto} {titulo_low}".lower())
+        or (len(locs_lista) >= 8 and n_eu_o_us >= (len(locs_lista) * 3) // 4)
+    ) and not any(k in locs_blob for k in ("worldwide", "global", "anywhere", "latam", "latin america", "americas"))
+
+    sin_loc_especifica = (
+        (not locs_lista or locs_low_items <= {"remote", "remoto", "remote work"})
+        and not re.search(r"\b(us|usa|united states|uk|united kingdom|canada|europe|eu|emea|apac)\b", locs_blob)
+    )
+    es_global = (
+        any(k in locs_blob for k in ("worldwide", "anywhere", "global", "everywhere", "work from anywhere"))
+        or (len(locs_lista) >= 20 and not locs_solo_us_o_eu)
+        or (sin_loc_especifica and any(k in titulo_low for k in ("worldwide", "anywhere", "work from anywhere", "global")))
+    )
+    es_amer = bool(re.search(r"\bamer\b", locs_blob)) and not re.search(
+        r"\b(namer|us only|u\.s\. only|united states only)\b", locs_blob
+    )
+    es_tz_est = (
+        ("eastern time" in locs_blob or "est timezone" in locs_blob or "utc-4" in locs_blob)
+        and not any(ex in desc_head for ex in _REMOTO_EXCLUSIONES_ESTRICTAS[:12])
+    )
     es_latam = (
         any(k in locs_blob for k in ("latam", "latin america", "latinoamérica", "latinoamerica", "south america", "caribbean", "americas", "north & south america", "utc-4", "est timezone"))
+        or es_amer
+        or es_tz_est
         or "remoto" in locs_low_items
-        or bool(locs_low_items & {"worldwide", "global", "latam", "americas"})
+        or bool(locs_low_items & {"latam", "americas"})
+        or (sin_loc_especifica and any(k in titulo_low for k in ("latam", "latin america", "americas")))
     )
 
     # Rechazar restricciones exclusivas de otro país o región cuando no haya etiqueta RD/Global/LATAM
@@ -477,7 +520,7 @@ def es_elegible_para_rd_remoto(
             return False, ""
         if locs_lista:
             return False, ""
-        if any(k in locs_blob for k in ("usa", "united states", "us", "ee. uu.", "canada", "uk", "united kingdom", "europe", "spain", "españa", "germany", "france", "brazil", "mexico", "argentina", "colombia", "chile", "india", "poland")):
+        if re.search(r"\b(usa|united states|us|ee\.\s*uu\.|canada|uk|united kingdom|europe|spain|españa|germany|france|brazil|mexico|argentina|colombia|chile|india|poland)\b", locs_blob):
             return False, ""
         if not any(k in f"{locs_blob} {titulo_low}" for k in _REMOTO_INCLUSIONES_RD):
             return False, ""
@@ -486,7 +529,10 @@ def es_elegible_para_rd_remoto(
     if not es_latam and any(ex in desc_head for ex in ("us citizen", "u.s. citizen", "must reside in the us", "must be located in the united states", "authorized to work in the united states without")):
         return False, ""
 
-    if es_latam and ("us" in locs_blob or "usa" in locs_blob or "ee. uu." in locs_blob or "north america" in locs_blob or "americas" in locs_blob):
+    if es_latam and (
+        re.search(r"\b(us|usa|united states|north america|americas|amer)\b", locs_blob)
+        or "ee. uu." in locs_blob
+    ):
         return True, "Remoto (EE. UU. / LATAM)"
     if es_latam:
         return True, "Remoto (LATAM)"

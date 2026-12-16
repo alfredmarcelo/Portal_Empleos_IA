@@ -3,12 +3,13 @@
     "portal": "Corotos",
     "url_origen": "https://www.corotos.com.do/c/empleo/disponibles",
     "fecha_scraping": "2026-12-14T10:32:57.529866",
-    "total_vacantes": 35,
+    "total_vacantes": 34,
     "filtros": {
       "dias_max": 30,
       "max_paginas": 6,
       "provincia": "todas"
-    }
+    },
+    "ultima_limpieza": "2026-12-15T11:55:11.757569"
   },
   "vacantes": [
     {
@@ -1671,57 +1672,6 @@
       "formato_sueldo": "RD$ 30,500",
       "formato_empresa": "Farmacia Monumental",
       "formato_ubicacion": "Santiago",
-      "formato_horario": "Tiempo Completo",
-      "formato_telefono": "Sin teléfono",
-      "formato_distancia": "Desconocida",
-      "normalizado_con_ia": false
-    },
-    {
-      "id_oferta": "corotos_tb07yyb",
-      "puesto": "DOMÉSTICA URGENTE en nagua",
-      "empresa": "DOMESTICARD MEPG",
-      "ubicacion": "Santo Domingo Este, Santo Domingo",
-      "provincia": "Santo Domingo",
-      "ciudad": "Santo Domingo Este",
-      "pais": "República Dominicana",
-      "modalidad": "Presencial",
-      "horario": "Tiempo Completo",
-      "salario_mostrado": "RD$ 26,000",
-      "sueldo": 26000,
-      "sexo": "No especificado",
-      "telefono": "No especificado",
-      "email": "No especificado",
-      "requisitos": [],
-      "beneficios": [],
-      "etiquetas": [
-        "Presencial",
-        "Santo Domingo"
-      ],
-      "palabras_clave": [
-        "presencial",
-        "santo domingo"
-      ],
-      "resumen_corto": "En nagua con dormida 26,000 Mas información al WhatsApp",
-      "descripcion": "En nagua con dormida\n26,000\nMas información al WhatsApp",
-      "fecha_publicacion": "2026-12-09",
-      "url_oferta": "https://www.corotos.com.do/anuncio/empleo/disponibles/domestica-urgente-en-nagua-tb07yyb",
-      "url_postular": "https://www.corotos.com.do/anuncio/empleo/disponibles/domestica-urgente-en-nagua-tb07yyb",
-      "portal": "Corotos",
-      "detalles": {
-        "fecha_expiracion": "2027-01-08",
-        "url_postular_portal": "https://www.corotos.com.do/anuncio/empleo/disponibles/domestica-urgente-en-nagua-tb07yyb",
-        "descripcion_completa": "En nagua con dormida\n26,000\nMas información al WhatsApp",
-        "contrato": "Tiempo Completo",
-        "industria": "General",
-        "area": "General",
-        "direccion": "Santo Domingo Este, Santo Domingo",
-        "persona_contacto": "No especificado",
-        "desglose_salarial": "RD$ 26,000",
-        "requisitos_educativos": "No especificado"
-      },
-      "formato_sueldo": "RD$ 26,000",
-      "formato_empresa": "Domesticard MEPG",
-      "formato_ubicacion": "Santo Domingo Este",
       "formato_horario": "Tiempo Completo",
       "formato_telefono": "Sin teléfono",
       "formato_distancia": "Desconocida",

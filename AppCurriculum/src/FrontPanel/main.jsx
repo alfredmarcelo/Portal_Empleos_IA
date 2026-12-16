@@ -128,6 +128,16 @@ export default function Main() {
         : prev
     );
     hasRealResultsRef.current = true;
+    loadingMoreRef.current = false;
+    searchEpochRef.current += 1;
+    setPaginacionBusq({
+      query: meta?.query || "",
+      modoRapido: null,
+      totalVacantes: lista.length,
+      nextOffset: null,
+      hasMore: false,
+      loadingMore: false,
+    });
     if (meta?.query) {
       ultimaBusquedaRealRef.current = meta.query;
       setInputText(meta.query);
@@ -653,6 +663,17 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
   const [mobileResultsView, setMobileResultsView] = React.useState("list");
   const [mobileChatOpen, setMobileChatOpen] = React.useState(false);
   const [assistantPromptReq, setAssistantPromptReq] = React.useState(null);
+  const [paginacionBusq, setPaginacionBusq] = React.useState({
+    query: "",
+    modoRapido: null,
+    totalVacantes: 0,
+    nextOffset: null,
+    hasMore: false,
+    loadingMore: false,
+  });
+  const searchingListRef = useRef(null);
+  const searchEpochRef = useRef(0);
+  const loadingMoreRef = useRef(false);
 
   // Cerrar overlay móvil automáticamente si el viewport vuelve a escritorio
   useEffect(() => {
@@ -841,9 +862,10 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
   }, []);
 
   // Handler para iniciar búsqueda o abrir el Asistente Virtual si es una petición específica para el chat
-  const handleSearch = (customQuery) => {
+  const handleSearch = (customQuery, opts = {}) => {
     const esTarjetaRapida = typeof customQuery === "string";
     const query = (esTarjetaRapida ? customQuery : inputText).trim();
+    const modoRapido = opts?.modoRapido || null;
     if (esTarjetaRapida) {
       setInputText(customQuery);
     }
@@ -870,20 +892,33 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
     setScreenState(SCREEN_STATES.LOADING);
     setMobileResultsView("list");
     setMobileChatOpen(false);
-    fetchResultados(query);
+    fetchResultados(query, { modoRapido });
   };
 
   // Fetch real al backend para obtener los resultados de las vacantes
-  const fetchResultados = async (queryTexto) => {
+  const fetchResultados = async (queryTexto, { modoRapido = null } = {}) => {
     const query = queryTexto && queryTexto.trim() ? queryTexto.trim() : (inputText.trim() || "desarrollador");
-    const startTime = Date.now();
+    const epoch = ++searchEpochRef.current;
+    loadingMoreRef.current = false;
+    setPaginacionBusq({
+      query,
+      modoRapido,
+      totalVacantes: 0,
+      nextOffset: null,
+      hasMore: false,
+      loadingMore: false,
+    });
 
     try {
       const resData = await postToBackend("/pruebas_frontend/", {
         prompt: query,
         usuario_id: usuarioId || "",
         cv_id: cvSeleccionado || "automatico",
+        offset: 0,
+        limit: 30,
+        ...(modoRapido ? { modo_rapido: modoRapido } : {}),
       });
+      if (epoch !== searchEpochRef.current) return;
       console.log("Respuesta recibida del backend:", resData);
 
       if (!resData || resData.datos === "Vacio" || !resData.datos) {
@@ -939,12 +974,24 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
 
       hasRealResultsRef.current = true;
       ultimaBusquedaRealRef.current = query;
+      setPaginacionBusq({
+        query,
+        modoRapido: payloadDatos.modo_rapido || modoRapido || null,
+        totalVacantes: Number(payloadDatos.total_vacantes ?? vacantesFormateadas.length),
+        nextOffset: payloadDatos.next_offset ?? null,
+        hasMore: Boolean(payloadDatos.has_more && payloadDatos.next_offset != null),
+        loadingMore: false,
+      });
+      if (searchingListRef.current) {
+        searchingListRef.current.scrollTop = 0;
+      }
       setOfertas(nuevaRespuesta);
       setOfertaSeleccionada(vacantesFormateadas[0]);
       setScreenState(SCREEN_STATES.RESULTS);
       setVerPagina(SCREEN_STATES2.OFERTA);
       setIsSearching(false);
     } catch (error) {
+      if (epoch !== searchEpochRef.current) return;
       console.error("Error al obtener vacantes del backend:", error);
       // Fallback a datos mock si el backend no responde
       setOfertas(mockRespuestaBackend);
@@ -952,6 +999,81 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
       setScreenState(SCREEN_STATES.RESULTS);
       setVerPagina(SCREEN_STATES2.OFERTA);
       setIsSearching(false);
+    }
+  };
+
+  const cargarMasVacantes = async () => {
+    if (loadingMoreRef.current || !paginacionBusq.hasMore || paginacionBusq.nextOffset == null) {
+      return;
+    }
+    const epoch = searchEpochRef.current;
+    loadingMoreRef.current = true;
+    setPaginacionBusq((prev) => ({ ...prev, loadingMore: true }));
+
+    try {
+      const resData = await postToBackend("/pruebas_frontend/", {
+        prompt: paginacionBusq.query,
+        usuario_id: usuarioId || "",
+        cv_id: cvSeleccionado || "automatico",
+        offset: paginacionBusq.nextOffset,
+        limit: 30,
+        ...(paginacionBusq.modoRapido ? { modo_rapido: paginacionBusq.modoRapido } : {}),
+      });
+      if (epoch !== searchEpochRef.current) return;
+
+      const payloadDatos = resData?.datos;
+      const vacantesRaw = payloadDatos && typeof payloadDatos === "object"
+        ? (payloadDatos.Vacantes || payloadDatos.vacantes || [])
+        : [];
+      const nuevas = Array.isArray(vacantesRaw)
+        ? normalizarVacantesBackend(
+            vacantesRaw,
+            (v) => !v.payload.no_existe && !esVacanteNoExiste(usuario, v, syncVersion)
+          )
+        : [];
+
+      if (nuevas.length > 0) {
+        setOfertas((prev) => {
+          const prevLista = Array.isArray(prev?.Vacantes) ? prev.Vacantes : [];
+          const idsVistos = new Set(
+            prevLista.map((v) => String(v?.id || v?.payload?.id_oferta || v?.payload?.URL || ""))
+          );
+          const unicas = nuevas.filter((v) => {
+            const k = String(v?.id || v?.payload?.id_oferta || v?.payload?.URL || "");
+            if (!k || idsVistos.has(k)) return false;
+            idsVistos.add(k);
+            return true;
+          });
+          return {
+            ...prev,
+            Vacantes: [...prevLista, ...unicas],
+          };
+        });
+      }
+
+      setPaginacionBusq((prev) => ({
+        ...prev,
+        totalVacantes: Number(payloadDatos?.total_vacantes ?? prev.totalVacantes),
+        nextOffset: payloadDatos?.next_offset ?? null,
+        hasMore: Boolean(payloadDatos?.has_more && payloadDatos?.next_offset != null),
+        loadingMore: false,
+      }));
+    } catch (err) {
+      if (epoch !== searchEpochRef.current) return;
+      console.warn("[Portal IA] No se pudieron cargar más vacantes:", err?.message || err);
+      setPaginacionBusq((prev) => ({ ...prev, loadingMore: false }));
+    } finally {
+      if (epoch === searchEpochRef.current) {
+        loadingMoreRef.current = false;
+      }
+    }
+  };
+
+  const handleListaVacantesScroll = (e) => {
+    const el = e.currentTarget;
+    if (!el || loadingMoreRef.current || !paginacionBusq.hasMore) return;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 160) {
+      cargarMasVacantes();
     }
   };
 
@@ -1080,7 +1202,7 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
                 className="Input-Card"
                 onClick={() => {
                   setInputText("Todas las vacantes");
-                  handleSearch("Todas las vacantes");
+                  handleSearch("Todas las vacantes", { modoRapido: "todas" });
                 }}
                 style={{ cursor: "pointer" }}
               >
@@ -1112,7 +1234,7 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
                 className="Input-Card"
                 onClick={() => {
                   setInputText("Mejores pagadas");
-                  handleSearch("Mejores pagadas");
+                  handleSearch("Mejores pagadas", { modoRapido: "mejores_pagadas" });
                 }}
                 style={{ cursor: "pointer" }}
               >
@@ -1475,16 +1597,43 @@ Hemos identificado las **mejores oportunidades de empleo** disponibles según tu
                 </div>
               </div>
             </div>
-            <div id="Searching-Message">
-              <Map
-                datos={ofertas.Vacantes || mockVacantes}
-                onClick={(oferta) => {
-                  setOfertaSeleccionada(oferta);
-                  setremovercontexto(oferta);
-                  setVerPagina(SCREEN_STATES2.OFERTA);
-                  setMobileResultsView("detail");
-                }}
-              />
+            <div id="Searching-Col">
+              {(() => {
+                const listaVacantes = Array.isArray(ofertas?.Vacantes) ? ofertas.Vacantes : mockVacantes;
+                const cargadas = listaVacantes.length;
+                const totalCatalogo = paginacionBusq.totalVacantes > cargadas ? paginacionBusq.totalVacantes : cargadas;
+                const etiqueta = totalCatalogo > cargadas
+                  ? `${cargadas} de ${totalCatalogo}`
+                  : `${cargadas} ${cargadas === 1 ? "vacante" : "vacantes"}`;
+                const titleBadge = totalCatalogo > cargadas
+                  ? `Mostrando ${cargadas} de ${totalCatalogo} vacantes disponibles (desplázate para cargar más)`
+                  : `Se ${cargadas === 1 ? "encontró" : "encontraron"} ${cargadas} ${cargadas === 1 ? "vacante" : "vacantes"} en esta búsqueda`;
+                return (
+                  <span
+                    id="Searching-Count-Badge"
+                    className="searching-count-badge"
+                    title={titleBadge}
+                    aria-label={titleBadge}
+                  >
+                    {etiqueta}
+                  </span>
+                );
+              })()}
+              <div id="Searching-Message" ref={searchingListRef} onScroll={handleListaVacantesScroll}>
+                <Map
+                  datos={ofertas.Vacantes || mockVacantes}
+                  hasMore={paginacionBusq.hasMore}
+                  loadingMore={paginacionBusq.loadingMore}
+                  onLoadMore={cargarMasVacantes}
+                  scrollContainerRef={searchingListRef}
+                  onClick={(oferta) => {
+                    setOfertaSeleccionada(oferta);
+                    setremovercontexto(oferta);
+                    setVerPagina(SCREEN_STATES2.OFERTA);
+                    setMobileResultsView("detail");
+                  }}
+                />
+              </div>
             </div>
             <div id="Job-Search-Right-Col">
               <div id="Right-Col-Top-Bar">

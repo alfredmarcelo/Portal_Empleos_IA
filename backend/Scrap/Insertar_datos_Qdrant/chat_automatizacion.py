@@ -12,6 +12,7 @@ import asyncio
 import json
 import os
 import re
+import sys
 import unicodedata
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -29,6 +30,7 @@ from postulaciones_db import (
     db_consultar_estado_vacante_usuario,
     db_obtener_cuota_chat_usuario,
     detectar_plataforma_url,
+    es_oferta_automatizable,
     resolver_nombre_portal_vacante,
     resolver_vacante_key,
 )
@@ -236,7 +238,7 @@ _PATRON_PREGUNTA_INFORMATIVA = re.compile(
 )
 
 _PATRON_ACCION_AUTO = re.compile(
-    r"\b(?:automatiz(?:ar?|ame|a|o|e|en|ate)\w*|mand(?:a|e|ar|ame)\s+a\s+automatizar|"
+    r"\b(?:automat[ií]z(?:ar(?:me|te|se|los?|las?)?|ame|ate|alos|alas|ando|a|o|e|es|en)|mand(?:a|e|ar|ame)\s+a\s+automatizar|"
     r"post[uú]l(?:a|ame|ate|ar|arte|arse|arme|e|es|en)|"
     r"apl[ií]c(?:a|ame|ar|arse|arme|arte|ate)|apliqu[eé](?:s|n)?|"
     r"env[ií](?:a|ame|ar)\s+(?:mi\s+|los\s+)?(?:cv|curr[ií]culum\w*|postulaci[oó]n\w*))\b",
@@ -370,7 +372,23 @@ def detectar_intencion_automatizacion_chat(
         if len(txt.split()) <= 8 and not txt.endswith("?"):
             return True
 
-    if _PATRON_PREGUNTA_INFORMATIVA.search(txt) and "automatiz" not in _norm(txt):
+    if _PATRON_PREGUNTA_INFORMATIVA.search(txt) and not re.search(r"\bautomat[ií]z(?:a|ame|ar)\b", _norm(txt)):
+        return False
+
+    # Consultas de filtrado por atributos ("vacantes automatizables", "que se puedan automatizar") son BÚSQUEDAS, no órdenes de postular
+    low = _norm(txt)
+    if re.search(
+        r"\b(?:automatizables?|auto[\s\-]?aplicables?|auto[\s\-]?postulables?|"
+        r"(?:que\s+)?(?:se\s+)?pued(?:a|an|e|en)\s+automatizar(?:se)?|"
+        r"permit(?:a|an|e|en)\s+(?:automatizar|la\s+automatizacion)|"
+        r"disponibles?\s+para\s+automatizar|apt[ao]s?\s+para\s+automatizar|list[ao]s?\s+para\s+automatizar)\b",
+        low,
+    ) and not re.search(
+        r"\b(?:automat[ií]z(?:ame|ate|a|o|e|es|en|alos|alas)\b|mand(?:a|e|ar|ame)\s+a\s+automatizar|"
+        r"postul(?:a|ame|ate|ar|arme|arte|e|es|en)|aplic(?:a|ame|ar|arme|arte|ate)|aplique(?:s|n)?|"
+        r"envia(?:me|r)?\s+(?:mi|los)\s+(?:cv|curriculum))\b",
+        low,
+    ):
         return False
 
     tiene_accion = bool(_PATRON_ACCION_AUTO.search(txt))
@@ -378,7 +396,6 @@ def detectar_intencion_automatizacion_chat(
         return False
 
     # Evitar capturar preguntas puntuales sobre una vacante abierta sin alcance multi-vacante ni verbo explícito de automatizar
-    low = _norm(txt)
     if "automatiz" in low or "en lote" in low or "simultane" in low:
         return True
     if _PATRON_OBJETO_LOTE.search(txt):
@@ -569,16 +586,17 @@ def _normalizar_payload_vacante(
         "url_postular": url_post,
         "portal": portal_nom,
         "disponible_automatizacion": True,
-        "requiere_cedula": detectar_plataforma_url(url_of, url_post, portal_nom) == "empleateya",
+        "requiere_cedula": detectar_plataforma_url(url_of, url_post, portal_nom) in ("empleateya", "empleosnet"),
     }
     return {"id": id_of or point_id or puesto, "payload": payload_norm}
 
 
 def _match_automatizable(payload: Dict[str, Any], point_id: Any = None) -> Optional[Dict[str, Any]]:
-    """Valida si la vacante pertenece a un portal con automatización habilitada."""
+    """Valida si la vacante pertenece a un portal o canal con automatización segura habilitada."""
     url_of = str(payload.get("url_oferta") or payload.get("URL") or "").strip()
     url_post = str(payload.get("url_postular") or "").strip()
     portal = str(payload.get("portal") or "").strip()
+    email_pl = str(payload.get("email") or "").strip()
     puesto = str(payload.get("Puesto") or payload.get("puesto") or "").strip()
     empresa = str(payload.get("Nombre_Empresa") or payload.get("empresa") or "").strip()
 
@@ -590,17 +608,21 @@ def _match_automatizable(payload: Dict[str, Any], point_id: Any = None) -> Optio
         plataforma=portal,
     )
     if match_json:
-        return match_json
+        u_m = str(match_json.get("url_oferta") or url_of).strip()
+        up_m = str(match_json.get("url_postular") or ((match_json.get("detalles") or {}).get("url_postular_portal")) or url_post).strip()
+        em_m = str(match_json.get("email") or email_pl).strip()
+        ok_m, _ = es_oferta_automatizable(u_m, up_m, str(match_json.get("portal") or portal), em_m)
+        return match_json if ok_m else None
 
-    plat = detectar_plataforma_url(url_of, url_post, portal)
-    if plat == "tuempleord" and "tuempleord.do/empleo/" in (url_of or url_post).lower():
+    ok_pl, _ = es_oferta_automatizable(url_of, url_post, portal, email_pl)
+    if ok_pl and (url_of or url_post).startswith(("http://", "https://")):
         return {
             "id_oferta": payload.get("id_oferta") or "",
             "puesto": puesto,
             "empresa": empresa,
             "url_oferta": url_of or url_post,
             "url_postular": url_post or url_of,
-            "portal": "Tu Empleo RD",
+            "portal": resolver_nombre_portal_vacante(url_of, url_post, portal),
         }
     return None
 

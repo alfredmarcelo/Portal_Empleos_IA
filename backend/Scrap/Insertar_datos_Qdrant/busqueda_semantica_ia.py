@@ -39,7 +39,9 @@ from chat_automatizacion import (
     _tokens_texto,
     evaluar_afinidad_cv_vacante,
 )
-from chat_ollama import DEFAULT_MODEL, OLLAMA_HOST, clean_think_tags
+from chat_ollama import OLLAMA_HOST, clean_think_tags
+
+OLLAMA_LOCAL_MODEL = os.getenv("OLLAMA_MODEL", "maternion/ling-3.0-tiny:8b")
 from curriculums_db import db_get_curriculum, db_list_curriculums
 from postulaciones_db import (
     _normalizar_url,
@@ -219,14 +221,14 @@ def _clasificar_con_ollama_zona_gris(texto_usuario: str) -> Optional[Dict[str, A
         '- Usa "especifica" si pide un puesto, profesión, habilidad o industria concreta (aunque tenga errores ortográficos como "desarollo").\n'
         '- Usa "exploratoria_cv" solo si pide algo abierto/sorpresa/recomendado según su perfil sin nombrar un cargo fijo.'
     )
-    model_cand = DEFAULT_MODEL
+    model_cand = OLLAMA_LOCAL_MODEL
     try:
         client = ollama.Client(host=OLLAMA_HOST, timeout=4.0)
         try:
             tags = client.list()
             modelos = [str(m.get("model") or m.get("name") or "") for m in (tags.get("models") or [])]
             # Preferir modelo más veloz si ling está ausente o lfm3 está listo
-            if not any(DEFAULT_MODEL in m for m in modelos):
+            if not any(OLLAMA_LOCAL_MODEL in m for m in modelos):
                 for m in modelos:
                     if "embed" not in m.lower() and m:
                         model_cand = m
@@ -278,22 +280,27 @@ def clasificar_intencion_busqueda(
             "texto_original": raw,
         }
 
-    filtros, texto_sin_filtros = extraer_filtros_desde_texto(raw, {})
-    norm_raw = _norm(raw)
+    from arbol_atributos_busqueda import extraer_arbol_atributos_busqueda
+
+    atributos = extraer_arbol_atributos_busqueda(raw)
+    texto_sin_atributos = atributos.get("texto_residual") if atributos.get("activos") else raw
+
+    filtros, texto_sin_filtros = extraer_filtros_desde_texto(texto_sin_atributos, {})
+    norm_raw = _norm(texto_sin_atributos)
 
     prefiere_usd = bool(re.search(r"\b(?:d[oó]lares|usd|us\$|en\s+ee\.?\s*uu|estados\s+unidos)\b", raw, re.IGNORECASE))
-    prefiere_bien_pagado = bool(_match_any(_PATRONES_ASPIRACIONAL[:1], raw) or re.search(r"\b(?:bien\s+pagad\w*|alto\s+sueldo|buen\s+sueldo|mejor\s+sueldo|ganar\s+m[aá]s)\b", norm_raw))
+    prefiere_bien_pagado = bool(_match_any(_PATRONES_ASPIRACIONAL[:1], raw) or re.search(r"\b(?:bien\s+pagad\w*|alto\s+sueldo|buen\s+sueldo|mejor\s+sueldo|ganar\s+m[aá]s)\b", _norm(raw)))
 
     ubicacion_hint = ""
     for nom_ciudad, pat_c in _CIUDADES_RD:
-        if re.search(pat_c, raw, re.IGNORECASE):
+        if re.search(pat_c, texto_sin_atributos, re.IGNORECASE):
             ubicacion_hint = nom_ciudad
             break
 
-    tiene_sorpresa = _match_any(_PATRONES_SORPRESA, raw)
-    tiene_perfil = _match_any(_PATRONES_PERFIL_PERSONAL, raw)
-    tiene_exploracion = _match_any(_PATRONES_EXPLORACION_ABIERTA, raw)
-    tiene_aspiracional = _match_any(_PATRONES_ASPIRACIONAL, raw)
+    tiene_sorpresa = _match_any(_PATRONES_SORPRESA, texto_sin_atributos)
+    tiene_perfil = _match_any(_PATRONES_PERFIL_PERSONAL, texto_sin_atributos)
+    tiene_exploracion = _match_any(_PATRONES_EXPLORACION_ABIERTA, texto_sin_atributos)
+    tiene_aspiracional = _match_any(_PATRONES_ASPIRACIONAL, texto_sin_atributos)
 
     # Extraer posible tema ocupacional conservando el texto limpio tras quitar filtros
     tema_residual = _limpiar_residuo_exploratorio(texto_sin_filtros)
@@ -301,7 +308,7 @@ def clasificar_intencion_busqueda(
     if ubicacion_hint and normalizar_texto(tema_residual) == normalizar_texto(ubicacion_hint):
         tema_residual = ""
 
-    quiere_ampliacion = tiene_sorpresa or tiene_perfil or tiene_exploracion
+    quiere_ampliacion = tiene_sorpresa or tiene_perfil or (tiene_exploracion and not atributos.get("activos"))
 
     # Rama Aspiracional sin rol concreto (ej. "Algo bien pagado en dólares" / "Quiero crecer")
     if not quiere_ampliacion and tiene_aspiracional and not tema_residual:
@@ -312,9 +319,10 @@ def clasificar_intencion_busqueda(
         tokens_reales = [t for t in _tokens_texto(texto_sin_filtros, incluir_genericos=False) if len(t) >= 3]
         dominios_detectados = _inferir_dominios_texto(_norm(texto_sin_filtros))
         tiene_preposicion_rol = bool(re.search(r"\b(?:sobre|como|de)\s+[a-záéíóúñ]{4,}", raw, re.IGNORECASE))
-        # Zona gris: frase larga (>= 5 palabras reales) sin dominio laboral claro ni filtro numérico
+        # Zona gris: frase larga (>= 5 palabras reales) sin dominio laboral claro ni filtro numérico ni atributos de árbol
         if (
             permitir_llm_ambiguo
+            and not atributos.get("activos")
             and len(raw.split()) >= 5
             and not dominios_detectados
             and not tiene_preposicion_rol
@@ -329,6 +337,7 @@ def clasificar_intencion_busqueda(
                     "rama": "zona_gris_llm",
                     "subrama": llm_cls.get("subrama") or "sorpresa",
                     "filtros": filtros,
+                    "atributos": atributos,
                     "tema_especifico": str(llm_cls.get("tema") or "").strip(),
                     "prefiere_usd": prefiere_usd,
                     "prefiere_bien_pagado": prefiere_bien_pagado,
@@ -341,7 +350,8 @@ def clasificar_intencion_busqueda(
             "rama": "especifica_directa",
             "subrama": "especifica",
             "filtros": filtros,
-            "tema_especifico": limpiar_frase_consulta(texto_sin_filtros) or raw,
+            "atributos": atributos,
+            "tema_especifico": limpiar_frase_consulta(texto_sin_filtros) or ("" if atributos.get("activos") else raw),
             "prefiere_usd": prefiere_usd,
             "prefiere_bien_pagado": prefiere_bien_pagado,
             "ubicacion_hint": ubicacion_hint,
@@ -365,6 +375,7 @@ def clasificar_intencion_busqueda(
             "rama": "tema_con_afinidades_cv",
             "subrama": subrama,
             "filtros": filtros,
+            "atributos": atributos,
             "tema_especifico": tema_residual,
             "prefiere_usd": prefiere_usd,
             "prefiere_bien_pagado": prefiere_bien_pagado,
@@ -377,6 +388,7 @@ def clasificar_intencion_busqueda(
         "rama": f"arbol_{subrama}",
         "subrama": subrama,
         "filtros": filtros,
+        "atributos": atributos,
         "tema_especifico": "",
         "prefiere_usd": prefiere_usd,
         "prefiere_bien_pagado": prefiere_bien_pagado,
@@ -534,8 +546,11 @@ def _buscar_exploratorio_sin_cv(decision: Dict[str, Any], limite: int = 30) -> L
     """
     Respaldo cuando el usuario dice 'Sorpréndeme' sin sesión o sin CVs guardados:
     combina áreas diversas (tecnología/remoto USD + RD comercial/administración/servicios)
-    respetando filtros de modalidad/salario solicitados.
+    respetando filtros de modalidad/salario y atributos operativos/geográficos solicitados.
     """
+    from arbol_atributos_busqueda import evaluar_atributos_vacante, cumple_atributos_busqueda
+
+    atributos = decision.get("atributos") or {}
     q_filter = _construir_filter_qdrant(decision.get("filtros") or {})
     consultas_diversas = [
         "desarrollador software soporte tecnico remoto dolares",
@@ -555,10 +570,26 @@ def _buscar_exploratorio_sin_cv(decision: Dict[str, Any], limite: int = 30) -> L
                 query=vec,
                 query_filter=q_filter,
                 with_payload=True,
-                score_threshold=0.22,
-                limit=15,
+                score_threshold=0.14 if atributos.get("activos") else 0.22,
+                limit=80 if atributos.get("activos") else 15,
             )
-            pts = list(getattr(res, "points", []) or [])
+            pts_raw = list(getattr(res, "points", []) or [])
+            pts = []
+            for pt in pts_raw:
+                if atributos.get("activos"):
+                    pl_p = dict(getattr(pt, "payload", {}) or {})
+                    ev_p = evaluar_atributos_vacante(
+                        pl_p,
+                        point_id=getattr(pt, "id", None),
+                        estacion_objetivo=atributos.get("estacion_metro"),
+                    )
+                    if not cumple_atributos_busqueda(ev_p, atributos):
+                        continue
+                    if ev_p.get("estacion_metro") and not pl_p.get("estacion_metro_cercana"):
+                        pl_p["estacion_metro_cercana"] = ev_p["estacion_metro"]
+                        pl_p["distancia_metro_m"] = ev_p["distancia_metro_m"]
+                    pt.payload = pl_p
+                pts.append(pt)
             if pts:
                 por_rama.append(pts)
         except Exception:
@@ -579,6 +610,46 @@ def _buscar_exploratorio_sin_cv(decision: Dict[str, Any], limite: int = 30) -> L
             combinados.append(pt)
             if len(combinados) >= limite:
                 return combinados
+
+    # Respaldo por scroll cuando los atributos estrictos (ej. metro/mapa) tienen pocas coincidencias vectoriales
+    if atributos.get("activos") and len(combinados) < limite:
+        try:
+            next_offset = None
+            while len(combinados) < limite:
+                lote, next_offset = qdrant_cliente.scroll(
+                    collection_name=QDRANT_COLLECTION,
+                    scroll_filter=q_filter,
+                    with_payload=True,
+                    limit=1000,
+                    offset=next_offset,
+                )
+                if not lote:
+                    break
+                for pt in lote:
+                    if pt.id in vistos:
+                        continue
+                    pl_p = dict(getattr(pt, "payload", {}) or {})
+                    ev_p = evaluar_atributos_vacante(
+                        pl_p,
+                        point_id=getattr(pt, "id", None),
+                        estacion_objetivo=atributos.get("estacion_metro"),
+                    )
+                    if not cumple_atributos_busqueda(ev_p, atributos):
+                        continue
+                    if ev_p.get("estacion_metro") and not pl_p.get("estacion_metro_cercana"):
+                        pl_p["estacion_metro_cercana"] = ev_p["estacion_metro"]
+                        pl_p["distancia_metro_m"] = ev_p["distancia_metro_m"]
+                    vistos.add(pt.id)
+                    combinados.append(
+                        ScoredPoint(id=pt.id, version=1, score=0.5, payload=pl_p, vector=None)
+                    )
+                    if len(combinados) >= limite:
+                        break
+                if not next_offset:
+                    break
+        except Exception:
+            pass
+
     return combinados
 
 
@@ -594,6 +665,13 @@ def _ejecutar_arbol_multi_cv(
     Consulta Qdrant siguiendo el árbol semántico de cada CV, filtra ruido e inexistentes
     y mezcla equilibradamente los mejores hallazgos de todos los CVs.
     """
+    from arbol_atributos_busqueda import (
+        evaluar_atributos_vacante,
+        cumple_atributos_busqueda,
+        resumir_etiqueta_atributos,
+    )
+
+    atributos = decision.get("atributos") or {}
     filtros = dict(decision.get("filtros") or {})
     q_filter = _construir_filter_qdrant(filtros)
     subrama = decision.get("subrama") or "sorpresa"
@@ -602,6 +680,7 @@ def _ejecutar_arbol_multi_cv(
     candidatos_por_cv: List[List[Dict[str, Any]]] = []
     nombres_cv: List[str] = []
     expansiones_por_cv: Dict[str, List[str]] = {}
+    cvs_evaluados: List[Tuple[Dict[str, Any], str]] = []
 
     toks_tema_global = _tokens_texto(tema_extra, incluir_genericos=False) if tema_extra else set()
     doms_tema_global = _inferir_dominios_texto(_norm(tema_extra)) if tema_extra else set()
@@ -626,6 +705,7 @@ def _ejecutar_arbol_multi_cv(
 
         cv_nom = str(cv.get("nombre") or cv.get("profesion") or "Tu CV").strip()
         nombres_cv.append(cv_nom)
+        cvs_evaluados.append((cv, cv_nom))
         ramas = expandir_arbol_busqueda_cv(
             cv,
             subrama=subrama,
@@ -644,8 +724,8 @@ def _ejecutar_arbol_multi_cv(
                     query=vec,
                     query_filter=q_filter,
                     with_payload=True,
-                    score_threshold=0.25 if q_filter else 0.28,
-                    limit=65,
+                    score_threshold=0.15 if (q_filter or atributos.get("activos")) else 0.28,
+                    limit=220 if atributos.get("activos") else 65,
                 )
                 puntos = list(getattr(res, "points", []) or [])
             except Exception:
@@ -653,6 +733,18 @@ def _ejecutar_arbol_multi_cv(
 
             for pt in puntos:
                 pl = dict(getattr(pt, "payload", {}) or {})
+                if atributos.get("activos"):
+                    ev_atr = evaluar_atributos_vacante(
+                        pl,
+                        point_id=pt.id,
+                        estacion_objetivo=atributos.get("estacion_metro"),
+                    )
+                    if not cumple_atributos_busqueda(ev_atr, atributos):
+                        continue
+                    if ev_atr.get("estacion_metro") and not pl.get("estacion_metro_cercana"):
+                        pl["estacion_metro_cercana"] = ev_atr["estacion_metro"]
+                        pl["distancia_metro_m"] = ev_atr["distancia_metro_m"]
+
                 url_of = str(pl.get("url_oferta") or pl.get("URL") or "").strip()
                 url_post = str(pl.get("url_postular") or "").strip()
                 portal_nom = str(pl.get("portal") or resolver_nombre_portal_vacante(url_of, url_post, "")).strip()
@@ -725,6 +817,87 @@ def _ejecutar_arbol_multi_cv(
         if lista_ord:
             candidatos_por_cv.append(lista_ord)
 
+    if not candidatos_por_cv and atributos.get("activos"):
+        try:
+            pts_atr: List[Any] = []
+            next_off = None
+            while True:
+                lote_a, next_off = qdrant_cliente.scroll(
+                    collection_name=QDRANT_COLLECTION,
+                    scroll_filter=q_filter,
+                    with_payload=True,
+                    limit=1000,
+                    offset=next_off,
+                )
+                if not lote_a:
+                    break
+                for pt_a in lote_a:
+                    pl_a = dict(getattr(pt_a, "payload", {}) or {})
+                    ev_a = evaluar_atributos_vacante(
+                        pl_a,
+                        point_id=pt_a.id,
+                        estacion_objetivo=atributos.get("estacion_metro"),
+                    )
+                    if not cumple_atributos_busqueda(ev_a, atributos):
+                        continue
+                    if ev_a.get("estacion_metro") and not pl_a.get("estacion_metro_cercana"):
+                        pl_a["estacion_metro_cercana"] = ev_a["estacion_metro"]
+                        pl_a["distancia_metro_m"] = ev_a["distancia_metro_m"]
+                    pt_a.payload = pl_a
+                    pts_atr.append(pt_a)
+                if not next_off or len(pts_atr) >= 1500:
+                    break
+
+            for cv_f, cv_nom_f in cvs_evaluados:
+                lista_fb: List[Dict[str, Any]] = []
+                for pt_a in pts_atr:
+                    pl_a = dict(pt_a.payload or {})
+                    url_of = str(pl_a.get("url_oferta") or pl_a.get("URL") or "").strip()
+                    url_post = str(pl_a.get("url_postular") or "").strip()
+                    portal_nom = str(pl_a.get("portal") or resolver_nombre_portal_vacante(url_of, url_post, "")).strip()
+                    id_of = extraer_id_numerico_vacante(
+                        id_oferta=pl_a.get("id_oferta") or pt_a.id,
+                        url_oferta=url_of,
+                        url_postular=url_post,
+                    )
+                    vkey = resolver_vacante_key(
+                        id_oferta=id_of or pl_a.get("id_oferta") or pt_a.id,
+                        url_oferta=url_of,
+                        url_postular=url_post,
+                        puesto=pl_a.get("Puesto") or "",
+                        empresa=pl_a.get("Nombre_Empresa") or "",
+                        nombre_portal=portal_nom,
+                    )
+                    url_norm = _normalizar_url(url_of).lower()
+                    if inexistentes and (
+                        vkey in inexistentes
+                        or (id_of and f"id:{id_of}" in inexistentes)
+                        or (url_norm and f"url:{url_norm}" in inexistentes)
+                    ):
+                        continue
+                    ev = evaluar_afinidad_cv_vacante(0.45, cv_f, pl_a, tema_extra=tema_extra)
+                    if not ev["compatible"]:
+                        continue
+                    boost_s, notas_s = _calcular_factor_sorpresa(pl_a, rama_cv="atributos", decision=decision)
+                    sc_fb = round(min(0.99, ev["score"] + boost_s), 4)
+                    et_atr = resumir_etiqueta_atributos(atributos)
+                    mot_fb = ev["motivo"] + (f" · {et_atr}" if et_atr else "") + (f" · {' · '.join(notas_s[:2])}" if notas_s else "")
+                    lista_fb.append(
+                        {
+                            "point": ScoredPoint(id=pt_a.id, version=1, score=sc_fb, payload=pl_a, vector=None),
+                            "score_sort": sc_fb,
+                            "cv_nombre": cv_nom_f,
+                            "afinidad_pct": min(99, max(int(ev.get("afinidad_pct") or 0), round(sc_fb * 100))),
+                            "motivo_ia": mot_fb,
+                            "rama_cv": "atributos",
+                        }
+                    )
+                if lista_fb:
+                    lista_fb.sort(key=lambda x: x["score_sort"], reverse=True)
+                    candidatos_por_cv.append(lista_fb)
+        except Exception:
+            pass
+
     if not candidatos_por_cv:
         return [], nombres_cv, expansiones_por_cv
 
@@ -778,10 +951,15 @@ def construir_resumen_markdown_ampliado(
         cv_tag = f" *(Match {it['afinidad_pct']}% · {it['cv_nombre']})*" if it.get("cv_nombre") and it.get("afinidad_pct") else ""
         top_lines.append(f"{i}. **{puesto}** — {empresa} ({mod}, {ubic}{sueldo_str}){cv_tag}")
 
+    from arbol_atributos_busqueda import resumir_etiqueta_atributos
+
+    et_atr = resumir_etiqueta_atributos(decision.get("atributos"))
+    sufijo_atr = f" (con filtros: **{et_atr}**)" if et_atr else ""
+
     if sin_cv:
         encabezado = (
             f"### Selección Exploratoria IA ✨\n\n"
-            f"Exploré **{total} oportunidades variadas** (incluyendo opciones remotas y locales vigentes).\n\n"
+            f"Exploré **{total} oportunidades variadas**{sufijo_atr} (incluyendo opciones remotas y locales vigentes).\n\n"
             + "\n".join(top_lines)
             + "\n\n💡 *Tip: Inicia sesión y guarda tus currículums en **Curriculum** para que \"Sorpréndeme\" cruce automáticamente tus perfiles y habilidades.*"
         )
@@ -790,13 +968,13 @@ def construir_resumen_markdown_ampliado(
     et_cvs = ", ".join(f"**{n}**" for n in cvs_usados) if cvs_usados else "**tu perfil**"
     subrama = decision.get("subrama") or "sorpresa"
     if decision.get("modo") == "mixta_tema_cv":
-        intro = f"Crucé el área **\"{decision.get('tema_especifico')}\"** con {et_cvs} para priorizar tus mejores oportunidades:"
+        intro = f"Crucé el área **\"{decision.get('tema_especifico')}\"**{sufijo_atr} con {et_cvs} para priorizar tus mejores oportunidades:"
     elif len(cvs_usados) > 1:
-        intro = f"Analicé tus **{len(cvs_usados)} currículums** ({et_cvs}) y expandí ramas afines y de crecimiento para sorprenderte con **{total} vacantes** compatibles:"
+        intro = f"Analicé tus **{len(cvs_usados)} currículums** ({et_cvs}){sufijo_atr} y expandí ramas afines y de crecimiento para sorprenderte con **{total} vacantes** compatibles:"
     elif subrama == "sorpresa":
-        intro = f"Expandí el perfil de {et_cvs} hacia puestos directos, roles adyacentes y oportunidades destacadas; encontré **{total} vacantes** para ti:"
+        intro = f"Expandí el perfil de {et_cvs}{sufijo_atr} hacia puestos directos, roles adyacentes y oportunidades destacadas; encontré **{total} vacantes** para ti:"
     else:
-        intro = f"Seleccioné **{total} vacantes** altamente compatibles con {et_cvs}:"
+        intro = f"Seleccioné **{total} vacantes** altamente compatibles con {et_cvs}{sufijo_atr}:"
 
     return (
         f"### Recomendaciones Inteligentes IA 🎯\n\n"
@@ -845,6 +1023,9 @@ def ejecutar_busqueda_semantica_inteligente(
     if not cvs:
         if modo == "mixta_tema_cv" and decision.get("tema_especifico"):
             tema_q = decision["tema_especifico"]
+            atributos_m = decision.get("atributos") or {}
+            if atributos_m.get("activos") and atributos_m.get("keywords_detectadas"):
+                tema_q = f"{tema_q} {' '.join(atributos_m['keywords_detectadas'])}".strip()
             pts = fallback_especifica_fn(tema_q) if fallback_especifica_fn else []
             return {
                 "decision": decision,
